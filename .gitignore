@@ -1,0 +1,23 @@
+# WorkBuddy 项目数据（工作日志 / 截图，非源码）
+.workbuddy/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*$py.class
+
+# PyInstaller 构建产物
+build/
+dist/
+
+# 备份与临时文件
+*.bak
+*.bak_*
+_*.py
+_*.json
+_*.txt
+
+# 编辑器 / IDE
+.vscode/
+.idea/
+*.swp

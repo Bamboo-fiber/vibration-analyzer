@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>波形分析器 · 使用说明 v2.2.1</title>
+<style>
+  :root{
+    --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
+    --fg:#1f2328; --fg-soft:#5b6570; --fg-faint:#8b949e;
+    --line:#e3e6ea; --line-strong:#d0d7de;
+    --accent:#0b6bcb; --accent-soft:#eaf3fd;
+    --warn-bg:#fff8e6; --warn-line:#e6a700; --warn-fg:#7a5200;
+    --tip-bg:#eef7ee; --tip-line:#3f9142; --tip-fg:#1f5423;
+    --danger-bg:#fdeeee; --danger-line:#d1453b; --danger-fg:#8a1f18;
+    --code-fg:#24292f;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#16191d; --bg-soft:#1c2025; --bg-code:#22272e;
+      --fg:#e6e9ec; --fg-soft:#aeb6bf; --fg-faint:#7d8791;
+      --line:#2b3138; --line-strong:#3a424b;
+      --accent:#58a6ff; --accent-soft:#17293d;
+      --warn-bg:#2a2416; --warn-line:#a97c00; --warn-fg:#e8c56b;
+      --tip-bg:#16241a; --tip-line:#3f9142; --tip-fg:#9ad79d;
+      --danger-bg:#2a1a19; --danger-line:#c0473d; --danger-fg:#f0a9a2;
+      --code-fg:#e6e9ec;
+    }
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC","Source Han Sans SC",-apple-system,sans-serif;
+    font-size:15px; line-height:1.75; -webkit-font-smoothing:antialiased;
+  }
+  .layout{display:flex; align-items:flex-start; max-width:1220px; margin:0 auto;}
+  /* ---------- 侧边目录 ---------- */
+  nav{
+    position:sticky; top:0; flex:0 0 232px; height:100vh; overflow-y:auto;
+    padding:28px 16px 40px 24px; border-right:1px solid var(--line);
+    background:var(--bg-soft);
+  }
+  nav .brand{font-weight:700; font-size:15px; letter-spacing:.02em; margin-bottom:2px;}
+  nav .ver{font-size:12px; color:var(--fg-faint); margin-bottom:18px;}
+  nav a{
+    display:block; padding:5px 10px; margin:1px 0; border-radius:6px;
+    color:var(--fg-soft); text-decoration:none; font-size:13.5px;
+    border-left:2px solid transparent;
+  }
+  nav a:hover{background:var(--accent-soft); color:var(--accent);}
+  nav a.sub{padding-left:22px; font-size:13px; color:var(--fg-faint);}
+  /* ---------- 正文 ---------- */
+  main{flex:1 1 auto; min-width:0; padding:40px 44px 96px; max-width:940px;}
+  header.doc{border-bottom:1px solid var(--line); padding-bottom:22px; margin-bottom:34px;}
+  header.doc h1{font-size:28px; line-height:1.3; margin:0 0 10px; letter-spacing:-.01em;}
+  header.doc .meta{font-size:13px; color:var(--fg-faint); display:flex; gap:18px; flex-wrap:wrap;}
+  header.doc .meta b{color:var(--fg-soft); font-weight:600;}
+  h2{
+    font-size:20px; margin:46px 0 14px; padding-top:10px;
+    border-top:1px solid var(--line); letter-spacing:-.01em;
+  }
+  h2:first-of-type{border-top:none; padding-top:0; margin-top:0;}
+  h2 .num{color:var(--accent); font-weight:700; margin-right:10px;}
+  h3{font-size:16px; margin:26px 0 10px; color:var(--fg);}
+  h3::before{content:"▍"; color:var(--accent); margin-right:6px; font-size:14px;}
+  h4{font-size:14.5px; margin:20px 0 8px; color:var(--fg-soft);}
+  p{margin:10px 0;}
+  ul,ol{margin:10px 0; padding-left:24px;}
+  li{margin:5px 0;}
+  code{
+    font-family:"Cascadia Mono",Consolas,"Courier New",monospace;
+    background:var(--bg-code); color:var(--code-fg);
+    padding:1.5px 6px; border-radius:4px; font-size:13px;
+    border:1px solid var(--line);
+  }
+  pre{
+    background:var(--bg-code); border:1px solid var(--line); border-radius:8px;
+    padding:14px 16px; overflow-x:auto; margin:14px 0;
+    font-family:"Cascadia Mono",Consolas,"Courier New",monospace;
+    font-size:13px; line-height:1.6;
+  }
+  pre code{background:none; border:none; padding:0; font-size:inherit;}
+  /* ---------- 表格 ---------- */
+  .tw{overflow-x:auto; margin:16px 0; border:1px solid var(--line); border-radius:8px;}
+  table{border-collapse:collapse; width:100%; font-size:14px; background:var(--bg);}
+  th,td{padding:9px 13px; text-align:left; vertical-align:top; border-bottom:1px solid var(--line);}
+  th{background:var(--bg-soft); font-weight:600; color:var(--fg-soft); white-space:nowrap; font-size:13.5px;}
+  tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:var(--bg-soft);}
+  td code{white-space:nowrap;}
+  /* ---------- 提示块 ---------- */
+  .box{border-left:3px solid var(--line-strong); border-radius:0 8px 8px 0; padding:12px 16px; margin:16px 0; font-size:14px;}
+  .box p{margin:6px 0;}
+  .box p:first-child{margin-top:0;} .box p:last-child{margin-bottom:0;}
+  .box .t{font-weight:700; display:block; margin-bottom:4px; font-size:13.5px;}
+  .box.warn{background:var(--warn-bg); border-left-color:var(--warn-line);}
+  .box.warn .t{color:var(--warn-fg);}
+  .box.tip{background:var(--tip-bg); border-left-color:var(--tip-line);}
+  .box.tip .t{color:var(--tip-fg);}
+  .box.danger{background:var(--danger-bg); border-left-color:var(--danger-line);}
+  .box.danger .t{color:var(--danger-fg);}
+  kbd{
+    font-family:inherit; font-size:12.5px; padding:1px 6px; border-radius:4px;
+    border:1px solid var(--line-strong); border-bottom-width:2px;
+    background:var(--bg-soft); color:var(--fg-soft); white-space:nowrap;
+  }
+  .ascii{
+    background:var(--bg-code); border:1px solid var(--line); border-radius:8px;
+    padding:14px 16px; margin:16px 0; overflow-x:auto;
+    font-family:"Cascadia Mono",Consolas,monospace; font-size:12.5px;
+    line-height:1.55; color:var(--fg-soft); white-space:pre;
+  }
+  /* ---------- 界面示意 ---------- */
+  .schematic{margin:18px 0; border:1px solid var(--line-strong); border-radius:10px;
+    overflow:hidden; background:var(--bg-soft);}
+  .srow{display:flex; align-items:center; gap:12px; padding:9px 14px;
+    border-bottom:1px solid var(--line);}
+  .srow .sbar{flex:1 1 auto; min-width:0; background:var(--bg); border:1px solid var(--line-strong);
+    border-radius:6px; padding:6px 10px; font-size:13px; color:var(--fg-soft);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .srow .stag{flex:0 0 auto; font-size:12px; color:var(--fg-faint); white-space:nowrap;}
+  .sbody{display:flex; gap:10px; padding:10px 14px 14px;}
+  .sside{flex:0 0 92px; display:flex; align-items:center; justify-content:center;
+    text-align:center; font-size:12.5px; color:var(--fg-soft);
+    background:var(--bg); border:1px solid var(--line-strong); border-radius:6px;
+    line-height:1.4; padding:8px 4px;}
+  .smain{flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:8px;}
+  .stabs{background:var(--bg); border:1px solid var(--line-strong); border-bottom:none;
+    border-radius:6px 6px 0 0; padding:6px 10px; font-size:12.5px; color:var(--accent);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .scontent{flex:1 1 auto; min-height:56px; display:flex; align-items:center;
+    justify-content:center; background:var(--bg); border:1px solid var(--line-strong);
+    border-radius:0 0 6px 6px; font-size:13px; color:var(--fg-faint);}
+  hr{border:none; border-top:1px solid var(--line); margin:36px 0;}
+  footer{margin-top:48px; padding-top:18px; border-top:1px solid var(--line);
+    font-size:12.5px; color:var(--fg-faint);}
+  @media (max-width:900px){
+    .layout{display:block;}
+    nav{position:static; height:auto; border-right:none; border-bottom:1px solid var(--line); padding:20px;}
+    nav a{display:inline-block; margin:2px 4px 2px 0;}
+    main{padding:26px 20px 70px;}
+  }
+  @media print{
+    nav{display:none;} main{max-width:none; padding:0;}
+    body{font-size:11.5pt;} h2{page-break-after:avoid;} table{page-break-inside:avoid;}
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav>
+  <div class="brand">波形分析器</div>
+  <div class="ver">使用说明 · v2.2.1</div>
+  <a href="#s1">一、这个软件是干什么的</a>
+  <a href="#s2">二、主界面总览</a>
+  <a href="#s2b" class="sub">标签页一览</a>
+  <a href="#s2c" class="sub">通用操作</a>
+  <a href="#s3">三、波形页（文件回放）</a>
+  <a href="#s4">四、实时采集</a>
+  <a href="#s5">五、设备配置页</a>
+  <a href="#s5live" class="sub">在线配置（免烧写）</a>
+  <a href="#s6">六、两条硬约束</a>
+  <a href="#s6a" class="sub">USB 归属冲突</a>
+  <a href="#s6b" class="sub">Wi-Fi 目标 IP</a>
+  <a href="#s7">七、故障排查</a>
+  <a href="#s8">八、文件说明</a>
+  <a href="#s9">九、版本更新记录</a>
+</nav>
+
+<main>
+
+<header class="doc">
+  <h1>波形分析器 · 使用说明</h1>
+  <div class="meta">
+    <span><b>适用版本</b> v2.2.1</span>
+    <span><b>更新日期</b> 2026-12-11</span>
+    <span><b>作者</b> 周晓伟</span>
+  </div>
+</header>
+
+<h2 id="s1"><span class="num">一</span>这个软件是干什么的</h2>
+<p>两件事：</p>
+<ol>
+  <li><b>看历史日志</b>：打开设备采下来的 <code>.log</code>，把 IMU 六轴 / 应变片的波形、统计、频谱、偏移等一次性算完、画出来。</li>
+  <li><b>接板子实时看</b>（v2.0.0 新增）：不存文件，直接把 ESP32-S3 采到的六轴数据流接进来，在波形页实时滚动；同一页里还能改固件参数、编译、烧写。</li>
+</ol>
+<div class="box tip">
+  <span class="t">启动方式</span>
+  <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
+</div>
+<div class="box tip">
+  <span class="t">v2.2.1 的主要变化</span>
+  <p><b>丢帧统计修好了，采集线程也不再悄悄死掉。</b>批量包没有序号字段，原来界面上的「丢帧」永远是 0；现在按包头时间戳断档来算，固件真丢帧能看出来。串口被抢或设备复位时会弹窗报错，不再一直显示「采集中」而帧率卡在 0。详见第九节。</p>
+</div>
+<div class="box tip">
+  <span class="t">v2.2.0 的主要变化</span>
+  <p><b>改采样率、量程不再需要烧写。</b>「设备配置」页新增在线配置：连上串口、选好参数、点「下发到设备」，立即生效并存在板子里，断电不丢。全程不碰 WSL，串口也不会被反复占用。详见第五节。</p>
+</div>
+<div class="box warn">
+  <span class="t">v2.1.0 的主要变化</span>
+  <p>停止采集时会真正释放 COM 口。<s>点「构建 + 烧写」会自动切到 WSL</s>——这部分在 v2.2.0 已移除，改为在线配置。详见第九节。</p>
+</div>
+
+<h2 id="s2"><span class="num">二</span>主界面总览</h2>
+<div class="schematic">
+  <div class="srow">
+    <span class="sbar">打开目录 · 导出CSV · 导出报告 · 文件名</span>
+    <span class="stag">第 1 行：文件操作</span>
+  </div>
+  <div class="srow">
+    <span class="sbar">测点 · 采样 ◀ 1 ▶ · 调平 · ◀◀上一测点 / 下一测点▶▶</span>
+    <span class="stag">第 2 行：翻数据</span>
+  </div>
+  <div class="sbody">
+    <div class="sside">左侧<br>目录树</div>
+    <div class="smain">
+      <div class="stabs">波形　数据表　统计　计算　拐点　频谱　时间　网床　筛选　偏移　设备配置</div>
+      <div class="scontent">当前标签页内容</div>
+    </div>
+  </div>
+</div>
+<p><b>左侧目录树</b>：按子文件夹分级列出日志。点单个文件 = 看这一份；点某一级目录 = 把这一级里所有日志合并算。</p>
+
+<h3 id="s2b">标签页一览</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:110px">标签</th><th>内容</th></tr></thead>
+<tbody>
+<tr><td><b>波形</b></td><td>主力页面。六轴 / 应变片波形，支持实时采集</td></tr>
+<tr><td>数据表</td><td>逐块数值表</td></tr>
+<tr><td>统计</td><td>分组统计</td></tr>
+<tr><td>计算</td><td>自定义表达式计算</td></tr>
+<tr><td>拐点</td><td>应变片：去基线 → 平方 → T/H/L → 归一化 → 旋转 → 取谷</td></tr>
+<tr><td>频谱</td><td>频谱分析，可只分析框选的时段</td></tr>
+<tr><td>时间</td><td>时间查日志：热床图 + 每次触发明细</td></tr>
+<tr><td>网床</td><td>每次调平结束的 25 点结果（实测面 + 拟合面）</td></tr>
+<tr><td>筛选</td><td>按 az 末段上升斜率，剔掉撞得不干脆的块</td></tr>
+<tr><td>偏移</td><td>块头 <code>bst_zoft</code> 等数值，逐点看中位数 / 极差</td></tr>
+<tr><td><b>设备配置</b></td><td>读写固件工程的 <code>sdkconfig</code> + 调 WSL 编译烧写（v2.0.0 新增）</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="s2c">通用操作（除实时页外都生效）</h3>
+<ul>
+  <li>鼠标<b>滚轮</b>：上滚 = 上一条数据，下滚 = 下一条，跨测点连续走</li>
+  <li><kbd>Ctrl</kbd> + 滚轮：一次跳 10 条，长文件快速翻</li>
+  <li><kbd>←</kbd> / <kbd>→</kbd>：等同于「上一条 / 下一条」</li>
+  <li>在任意波形上<b>按住左键横向拖动</b>：框选一段时段，供频谱页使用（只点一下不拖 = 取消）</li>
+</ul>
+
+<h2 id="s3"><span class="num">三</span>波形页（文件回放）</h2>
+
+<h3>第 1 行「查看」区</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:120px">控件</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td><b>查看</b></td><td>选显示哪些通道：<code>六轴全览</code>（六轴 + 应变片一起）/ <code>应变片</code> / 单个 <code>加速度 ax</code> … <code>角速度 gz</code></td></tr>
+<tr><td><b>倒序显示</b></td><td>把波形左右翻转显示，<b>只影响显示，不改数据</b>。数据本来就是时间正序，正常不用勾</td></tr>
+<tr><td><b>实时采集</b></td><td>切到实时模式（见第四节）。再点一次，或点页内「退出实时」回来</td></tr>
+<tr><td><b>清除截取</b></td><td>取消框选的时段</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>第 2 行「坐标范围」区</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:120px">控件</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>通道下拉</td><td>Y 上下限作用在谁身上：<code>全部通道</code> / 某一轴 / <code>应变片</code>。每个通道各存一份，来回切不互相覆盖</td></tr>
+<tr><td>X 下限 ~ 上限</td><td>横轴范围，单位是<b>点序号</b>。留空 = 自动</td></tr>
+<tr><td>Y 下限 ~ 上限</td><td>纵轴范围，单位是数值。留空 = 自动</td></tr>
+<tr><td>清空</td><td>所有通道的 X / Y 全部清空，回到自动缩放</td></tr>
+</tbody>
+</table>
+</div>
+<div class="box warn">
+  <span class="t">生效规则</span>
+  <p><b>上下限都填了才生效</b>，填反了自动忽略。想定轴就填，不填就每块自动贴合本块数据（波形最饱满）。</p>
+</div>
+
+<h3>第 2 行（翻数据）</h3>
+<ul>
+  <li><b>测点</b>：下拉选测点，可以排除某些测点不参与统计</li>
+  <li><b>采样</b>：<code>◀ 数字 ▶</code> 在这个测点里翻第几条</li>
+  <li><b>调平</b>：只有块头带 <code>run=N/M</code> 的 probe 文件才有，用来跳「第几次调平」</li>
+  <li><b>◀◀ 上一测点 / 下一测点 ▶▶</b>：整点跳转</li>
+  <li>右下角小字：<code>第 N 条 / 共 M 条</code>，跨测点连续编号</li>
+</ul>
+
+<h3>底部缩放栏</h3>
+<p>matplotlib 自带的工具条：缩放、平移、框选放大、保存图片。点「房子」图标一键回到全图。</p>
+
+<h2 id="s4"><span class="num">四</span>实时采集（v2.0.0 新增）</h2>
+<p>点工具栏「实时采集」→ <b>就在波形页原地</b>换成实时界面（不另开窗口）。再点一次，或点页内「退出实时」→ 回到文件回放。</p>
+
+<h3>顶部两行</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:140px">控件</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td><b>实时来源</b></td><td><code>Wi-Fi UDP</code> / <code>USB 串口</code> / <code>模拟数据</code></td></tr>
+<tr><td>UDP 端口</td><td>默认 <code>5005</code>，<b>必须和固件里的目标端口一致</b></td></tr>
+<tr><td>串口 / 刷新 / 波特率</td><td>只在「USB 串口」时出现。点「刷新」重新枚举端口。ESP32-S3 走原生 USB-CDC，波特率不影响吞吐</td></tr>
+<tr><td>时间窗</td><td>图上显示最近多少秒，默认 5 秒</td></tr>
+<tr><td>开始采集 / 停止 / 清空</td><td>开始、停止、清空缓冲</td></tr>
+<tr><td>存 CSV…</td><td>把原始 int16 和换算后的物理量一起写进 14 列</td></tr>
+<tr><td>加速度 / 陀螺量程</td><td><b>必须和固件里烧的量程一致</b>，否则数值会算错</td></tr>
+<tr><td>蓝色小字</td><td><code>设备 → IP:端口　本机 IP…</code>，提醒你板子该往哪发</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>图怎么读</h3>
+<ul>
+  <li><b>六个轴 = 六个独立图框</b>，2 列 × 3 行</li>
+  <li>每个框标题实时显示 <code>min / max / 均值</code>，单位和格式跟文件回放页一致</li>
+  <li>底部一行：六路瞬时值（<code>AX</code> … <code>GZ</code>）</li>
+  <li>最底一行统计：<code>帧率</code>（对照设定 ODR）、<code>累计帧数 · 丢帧</code>、<code>CRC 错</code></li>
+</ul>
+
+<h3>三种来源怎么用</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:110px">来源</th><th>前提</th><th>注意</th></tr></thead>
+<tbody>
+<tr><td><b>Wi-Fi UDP</b></td><td>板子已烧好固件、连上同一 Wi-Fi、目标 IP 指向这台电脑</td><td>电脑防火墙要放行该 UDP 端口</td></tr>
+<tr><td><b>USB 串口</b></td><td>板子插在 <b>Windows</b> 上（COM 口没被别的程序占用）</td><td>采集线程启动时会自动发 <code>stream usb on</code> 打开推流，不依赖固件默认值</td></tr>
+<tr><td><b>模拟数据</b></td><td>不需要设备</td><td>用来验证界面和帧率，按设定 ODR 生成</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>串口的两件自动处理（v2.1.0）</h3>
+<ul>
+  <li><b>开始采集自动开流</b>：固件里「上电默认开 USB 数据流」没勾时，串口能打开但一帧都没有。程序在采集线程启动时先发一次 <code>stream usb on</code>，重复发是幂等的。</li>
+  <li><b>停止采集真正释放串口</b>：以前停止后 COM 句柄还占着，别的程序（包括 WSL 烧写）打不开。现在线程退出时关闭句柄，并等它真正结束（最多 1.2 秒）。</li>
+</ul>
+
+<h2 id="s5"><span class="num">五</span>设备配置页（v2.0.0 新增）</h2>
+<p>这一页<b>不是看波形的</b>，是改固件参数的控制台。v2.2.0 起分两条路：<b>在线配置</b>（推荐，不烧写）和<b>改 sdkconfig 再烧写</b>（只有换固件功能时才用）。</p>
+
+<h3 id="s5live">⓪ 在线配置（v2.2.0 新增，强烈推荐）</h3>
+<div class="box tip">
+  <span class="t">调采样率 / 量程只用这一条</span>
+  <p>板子里有 <code>cfg</code> 命令，参数存在 NVS 里。<b>下发即生效、断电不丢，不用烧写，不用切 WSL。</b></p>
+</div>
+<ol>
+  <li>选串口（点「刷新」重新枚举），点<b>连接设备</b>。板子若被 WSL 占着，会自动还回 Windows。</li>
+  <li>连上后自动读一次设备当前配置，填进下面三个下拉框。</li>
+  <li>改好<b>采样率 ODR</b> / <b>加速度量程</b> / <b>陀螺量程</b>，点<b>下发到设备</b>。</li>
+  <li>绿色那行显示的是设备回读到的实际值——<b>以它为准</b>，不信本地状态。</li>
+  <li>用完点<b>断开</b>。离开这一页也会自动断开，不会一直占着 COM 口。</li>
+</ol>
+<div class="box warn">
+  <span class="t">两个前提</span>
+  <p>① 固件要带 <code>cfg</code> 命令（v2.2.0 配套固件，需要烧写一次）。旧固件会提示「没读到设备配置」。<br>
+     ② 「实时采集」页正在用串口时连不上，先回那一页点「停止采集」。</p>
+</div>
+
+<div class="box danger">
+  <span class="t">下面这些是编译期默认值</span>
+  <p>端口、引脚、Wi-Fi 这些仍是<b>编译期配置</b>。点「写入 sdkconfig」只是改了工程里的文本文件，<b>要在 WSL 里手动构建烧写才真正进固件</b>（v2.2.0 起界面不再有烧写按钮）。日常调参不用走这条。</p>
+</div>
+
+<h3>① 工程目录</h3>
+<p>指向 WSL 里的固件工程（默认 <code>\\wsl.localhost\Ubuntu\home\zxw122929\projects\VIBRATION_ANALYZER</code>）。</p>
+<ul>
+  <li><b>读取配置</b>：把工程 <code>sdkconfig</code> 的当前值读进下面各表单</li>
+  <li><b>打开目录</b>：用资源管理器打开工程目录</li>
+</ul>
+
+<h3>② 硬件（编译期）</h3>
+<div class="box warn">
+  <span class="t">采样率和量程不在这里</span>
+  <p>v2.2.1 起这三项已从本页移除，只在上面的「在线配置」里改。在这一块改 <code>sdkconfig</code> 是<b>不会生效</b>的——固件开机优先读 NVS 里存的值，写进文本文件没人看。</p>
+</div>
+<div class="tw">
+<table>
+<thead><tr><th style="width:192px">字段</th><th style="width:152px">默认</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>芯片型号</td><td>LSM6DSO (0x6C)</td><td>不要改</td></tr>
+<tr><td>SPI 时钟 (MHz)</td><td>10</td><td>一般不用动</td></tr>
+<tr><td>INT1 (DRDY) GPIO</td><td>-1</td><td>本板只接了 6 根线（电源、地、4 线 SPI），没有 INT 线，所以填 <b>-1 走 FIFO 轮询</b>。填正数会让固件等一个永远不来的中断，每秒只能出 20 帧</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>③ Wi-Fi / UDP 实时传输</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:192px">字段</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>启用 Wi-Fi UDP 推流</td><td>勾上板子才会发 UDP</td></tr>
+<tr><td>SSID / 密码</td><td>板子要连的<b>路由器</b>。默认的 <code>MyWiFiSSID</code> 是占位符，必须改成真实的</td></tr>
+<tr><td>目标主机 IP</td><td><b>这台电脑的 IP</b>（不是板子的）。要填真实网卡地址，见第六节</td></tr>
+<tr><td>目标端口</td><td>默认 5005，要和波形页「UDP 端口」一致</td></tr>
+<tr><td>每包帧数</td><td>默认 20。416 Hz 下约 20.8 包/秒</td></tr>
+<tr><td>用本机 IP</td><td>一键把本机 IP 填进「目标主机 IP」</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>④ USB 与本地存储</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:192px">字段</th><th style="width:152px">默认</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td>上电默认开 USB 数据流</td><td>已勾上</td><td>Kconfig 默认是「不勾」，本工程 <code>sdkconfig</code> 已改成勾上：板子一上电就往 USB 发数据。没勾时波形分析器会自动补发 <code>stream usb on</code></td></tr>
+<tr><td>挂载点</td><td>/storage</td><td>SD / 本地存储挂载路径</td></tr>
+<tr><td>刷盘阈值 (B)</td><td>4096</td><td>攒够多少字节才写一次盘</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>⑤ 写入 sdkconfig</h3>
+<ul>
+  <li><b>读取当前配置</b>：重新从工程读一遍</li>
+  <li><b>写入 sdkconfig</b>：把表单的值写回工程文件。<b>写入前自动备份</b>，按 key 原位替换，原子写，不会写坏</li>
+</ul>
+
+<h3>⑥ 设备日志</h3>
+<p>在线配置的读取 / 下发结果显示在下面黑框里。<b>v2.2.0 起界面不再提供构建烧写按钮</b>——它要占着串口、还要在 WSL 和 Windows 之间来回搬，日常调参用不上。</p>
+<div class="box tip">
+  <span class="t">真要烧写固件时（手动）</span>
+  <p>在 WSL 里跑：</p>
+  <p><code>. ~/.espressif/tools/activate_idf_v5.4.5.sh</code><br>
+     <code>cd ~/projects/VIBRATION_ANALYZER &amp;&amp; idf.py -p /dev/ttyACM0 flash</code></p>
+  <p>烧写前要把串口挂到 WSL：<code>usbipd attach --wsl --busid 1-4</code>；烧完还回 Windows：<code>usbipd detach --busid 1-4</code>。<b>「在线配置」连接设备时会自动 detach</b>，所以日常不用手敲这两条。</p>
+</div>
+
+<h3>典型流程</h3>
+<ol>
+  <li><b>调采样率 / 量程</b>（最常见）：「在线配置」区选串口 → 连接设备 → 改三个下拉 → 下发到设备 → 回「波形」页开始采集。<b>全程不烧写</b></li>
+  <li><b>改端口 / Wi-Fi / 引脚</b>：点「读取配置」→ 改 → 「写入 sdkconfig」→ 在 WSL 里手动构建烧写</li>
+</ol>
+
+<h3>界面和固件怎么同步</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:34%">界面上的东西</th><th>什么时候刷新</th></tr></thead>
+<tbody>
+<tr><td>「在线配置」三个下拉</td><td><b>连接设备时</b>读一次固件实际值；每次下发后<b>以设备回读为准</b>再刷新一次（v2.2.0 起）</td></tr>
+<tr><td>设备配置页其它表单</td><td><b>每次切到这一页</b>都会重新读一遍 <code>sdkconfig</code>（v2.1.1 起）；也可以随时点「读取配置」手动刷新</td></tr>
+<tr><td>实时采集页的 ODR / 量程</td><td><b>开始采集前</b>先跟固件核对一次（v2.2.0 起），拿到的才是真正生效的值；没连设备时仍从 <code>sdkconfig</code> 带</td></tr>
+<tr><td>实际采样率 / 数值换算</td><td>看的是<b>板子里跑的固件</b>，不是文件。在线下发立即生效；改 <code>sdkconfig</code> 则必须手动烧写</td></tr>
+</tbody>
+</table>
+</div>
+<div class="box warn">
+  <span class="t">「改了文件」和「改了固件」是两件事</span>
+  <p>界面读的是 <code>sdkconfig</code> 文本文件，固件读的是<b>编译时固化进 bin 的值</b>。所以会出现「界面显示 6664，但板子还是 416」的情况——那说明只写了文件没烧写。</p>
+  <p>反过来，如果你在 WSL 里直接编辑 <code>sdkconfig</code>，界面的下拉框可能要等下一次切页 / 进实时才更新；<b>v2.1.1 之前</b>更是只读一次就再也不刷新了。</p>
+</div>
+
+<h2 id="s6"><span class="num">六</span>两条必须知道的硬约束</h2>
+
+<h3 id="s6a">1. USB 归属：WSL 和 Windows 抢同一个串口（程序已自动处理）</h3>
+<ul>
+  <li><b>烧写</b>需要 WSL（<code>idf.py</code> 在 WSL 里跑）→ 板子必须挂到 WSL</li>
+  <li><b>USB 实时采集</b>需要 Windows 的 COM 口（波形分析器是 Windows 程序）→ 板子必须留在 Windows</li>
+</ul>
+<p>同一个板子不能同时给两边。<b>「在线配置」连接设备时会自动 detach 把它还回 Windows</b>，不用手敲命令。</p>
+<p>手动烧写则要自己搬：程序按 <code>303a:1001</code>（ESP32-S3 原生 USB）在 <code>usbipd list</code> 里认出 BUSID，先 <code>usbipd attach --wsl --busid 1-4</code>，烧完再 <code>usbipd detach --busid 1-4</code>。</p>
+<p>只有程序自动搬失败时（比如 <code>usbipd</code> 没装、BUSID 认不出、被别的程序占着），才需要手工在 Windows 命令行里切：</p>
+<pre><code># 查 BUSID 和当前状态
+usbipd list
+
+# 挂到 WSL（准备烧写）
+usbipd attach --wsl --busid 1-4
+
+# 还给 Windows（准备 USB 采集）
+usbipd detach --busid 1-4</code></pre>
+<div class="box warn">
+  <span class="t">注意</span>
+  <p><code>1-4</code> 是这台机器上 ESP32-S3 的 BUSID，换机器 / 换口要先用 <code>usbipd list</code> 查。</p>
+  <p><b>拔插线、板子断电重启后 attach 会失效</b>，要重新执行一次（或再点一次烧写让它自动挂）。</p>
+  <p><b>手工 <code>attach</code> 前必须先让占用 COM 口的程序放手</b>，否则报「设备忙」。若占用者是波形分析器，先在实时页点「停止」，或直接关掉程序。</p>
+  <p><code>usbipd 5.3.0</code> 已移除 <code>--force</code> 参数，不能强抢。</p>
+  <p>用 Wi-Fi UDP 采集则没有这个冲突，两边都不影响。</p>
+</div>
+
+<h3 id="s6b">2. Wi-Fi 目标 IP 要填真实网卡，别填虚拟网卡</h3>
+<p>「用本机 IP」按钮会优先挑 <code>192.168.*</code> 开头的地址，但机器上装了 VMware / WSL / Hyper-V 时，这些虚拟网卡（<code>192.168.245.1</code>、<code>172.23.48.1</code> 之类）会排在前面，<b>填进去是发不通的</b>。</p>
+<p>正确做法：用 <code>ipconfig</code> 找到<b>无线局域网适配器</b>或<b>以太网适配器</b>的 IPv4 地址，手动填。板子和电脑必须在同一个网段。</p>
+
+<h2 id="s7"><span class="num">七</span>故障排查</h2>
+<div class="tw">
+<table>
+<thead><tr><th style="width:32%">现象</th><th style="width:28%">原因</th><th>处理</th></tr></thead>
+<tbody>
+<tr><td>烧写报 <code>could not open port /dev/ttyACM0</code></td><td>板子没挂到 WSL，或 COM 口被本机程序占着</td><td>先停止采集 / 关掉占用程序，再手工 <code>usbipd attach --wsl --busid 1-4</code></td></tr>
+<tr><td>WSL 里 <code>ls /dev/ttyACM*</code> 没有输出</td><td>同上，或线只供电不传数据</td><td>换数据线；重新 attach</td></tr>
+<tr><td>波形页「USB 串口」列表是空的</td><td>板子还被 WSL 占着</td><td>在「设备配置」页点「连接设备」会自动还回来，或手工 <code>usbipd detach --busid 1-4</code></td></tr>
+<tr><td>日志报 <code>idf.py: command not found</code></td><td>ESP-IDF 环境没激活</td><td>程序会自动找 <code>~/.espressif/tools/activate_idf_*.sh</code>；都没有就在 WSL 里用 EIM 装一遍</td></tr>
+<tr><td>UDP 一直 0 帧</td><td>目标 IP / 端口填错，或防火墙拦了</td><td>核对 IP、端口；放行防火墙</td></tr>
+<tr><td>USB 一直 0 帧</td><td>固件没开 USB 推流，或帧被换行转换改坏</td><td>v2.1.0 会自动发 <code>stream usb on</code>；若仍 0 帧，确认 <code>sdkconfig</code> 里是 <code>CONFIG_NEWLIB_STDOUT_LINE_ENDING_LF=y</code>（CRLF 会把二进制帧撑成 33 字节，CRC 全错）</td></tr>
+<tr><td>数值明显偏大 / 偏小</td><td>波形页量程和固件量程不一致</td><td>两处改成同一个值</td></tr>
+<tr><td>丢帧数一直涨</td><td>每包帧数太大或网络抖动</td><td>每包帧数调小到 10，靠近路由器</td></tr>
+<tr><td>帧率突然掉到 0 且不报错</td><td>旧版串口线程遇到异常（COM 被抢、设备复位）会静默退出</td><td>v2.2.1 已修，会弹窗说明原因并自动停止。<b>最常见诱因是「设备配置」页还连着同一个 COM 口</b>——采集前先在那页点「断开」</td></tr>
+<tr><td>「丢帧」一直是 0，怀疑统计没生效</td><td>批量包协议没有序号字段，旧版靠主机自编的序号数丢帧，恒为 0</td><td>v2.2.1 改为按包头时间戳断档统计。固件侧真实丢帧数另可看 <code>status</code> 命令里的 <code>usb_drops</code></td></tr>
+<tr><td>显示的数值超过量程上限（如 ±8 g 量程出现 8.1 g）</td><td>缓冲区里的点是按写入时的量程系数换算的，中途改量程不会重算历史数据</td><td>停止采集 → 确认「在线配置」和波形页量程一致 → 重新开始采集</td></tr>
+<tr><td>CRC 错不为 0</td><td>串口线材 / 接触不良，或固件 stdout 开了 CRLF 转换</td><td>换线；确认 <code>CONFIG_NEWLIB_STDOUT_LINE_ENDING_LF=y</code></td></tr>
+<tr><td>停止采集后别的程序打不开 COM 口</td><td>旧版本不释放句柄</td><td>v2.1.0 已修；旧版请关掉程序</td></tr>
+<tr><td>采样率上不去（只有 20 Hz）</td><td>INT1 没接线却配了正数 GPIO，固件等 DRDY 中断超时（50 ms）</td><td>设备配置页把「INT1 (DRDY) GPIO」改成 <code>-1</code>，走 FIFO 轮询后重新烧写</td></tr>
+<tr><td>构建报 <code>is currently active in the environment</code></td><td><code>idf.py</code> 拿 CMakeCache 的 PYTHON 和当前解释器做纯字符比对（不解析软链接）</td><td>v2.1.0 构建前自动对齐缓存值，不必 <code>fullclean</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="s8"><span class="num">八</span>文件说明</h2>
+<div class="tw">
+<table>
+<thead><tr><th style="width:280px">文件</th><th>用途</th></tr></thead>
+<tbody>
+<tr><td><code>grid_viewer.py</code></td><td>主程序源码（含 IMU 实时采集与设备配置）</td></tr>
+<tr><td><code>deepseek_python_20260921_909b14.py</code></td><td>启动入口（被 PyInstaller 打包的那一层）</td></tr>
+<tr><td><code>CHANGELOG.md</code></td><td>版本记录与改动明细</td></tr>
+<tr><td><code>波形分析器.ico</code></td><td>程序图标</td></tr>
+<tr><td><code>波形分析器_v&lt;版本&gt;.spec</code></td><td>打包配置</td></tr>
+<tr><td><code>使用说明.html</code></td><td>本文件</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="s9"><span class="num">九</span>版本更新记录</h2>
+
+<h3>v2.2.1 — 2026-12-11</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:38%">改动</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td><b>批量包的丢帧统计修好了</b></td><td>批量包协议里<b>没有序号字段</b>，主机是自己给样本连续编号的，所以原来那套「靠序号跳变数丢帧」对批量包<b>永远是 0</b>——固件真丢了帧界面上也看不出来。现在改用包头时间戳的连续性判断：下一个包的 <code>t0</code> 应等于上一个包的 <code>t0 + count × period</code>，多出的间隔按 <code>period</code> 折算成丢帧数。<b>设备重启、中途改 ODR、断档超上限这三种情况不会误报</b></td></tr>
+<tr><td><b>串口采集线程不再静默死亡</b></td><td>原来线程只有 <code>try/finally</code> 没有 <code>except</code>，COM 口被抢、设备复位、读超时都会让它直接退出，界面却还显示「采集中」，帧率一直卡在 0 且不报错。现在会弹窗说明原因并自动停止</td></tr>
+<tr><td><b>设备配置页去掉重复控件</b></td><td>「IMU / 采样（编译期默认值）」里的采样率和两个量程已删除——它们归「在线配置」管，在那里改 <code>sdkconfig</code> <b>根本不会生效</b>（固件开机优先读 NVS）。「写入 sdkconfig」也不再写这三项。这一块现在只留芯片型号、SPI 时钟、INT1 GPIO，改名「硬件（编译期）」</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>v2.2.0 — 2026-12-11</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:38%">改动</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td><b>在线配置：改参数不用烧写</b></td><td>固件新增 <code>cfg</code> 命令（<code>cfg odr N</code> / <code>cfg accfs N</code> / <code>cfg gyrfs N</code> / <code>cfg set …</code>），参数存 NVS。<b>设备配置页新增「在线配置」区</b>：连串口 → 下发 → 立即生效</td></tr>
+<tr><td><b>支持固件的批量包协议</b></td><td>固件「Bulk transmission」把 USB 实时流改成了 16 字节头 + N×12 字节样本的紧凑包，界面原先只认 32 字节 <code>AA55</code> 帧会解不出数据。现在两种都能解</td></tr>
+<tr><td><b>实时页启动前跟固件核对量程</b></td><td>先发 <code>cfg</code> 拿设备真正生效的 ODR / 量程再采集，避免在线改过量程后波形仍按旧系数换算</td></tr>
+<tr><td><b>停止采集后真正释放 COM 口</b></td><td>串口线程原先不挂在采集源上，停止后仍占着 COM 口，设备配置页连不上。现在停止时一并收掉</td></tr>
+<tr><td><b>离开设备配置页自动断开</b></td><td>避免切个标签页就把串口占住</td></tr>
+</tbody>
+</table>
+</div>
+<div class="box warn">
+  <span class="t">这版固件要烧写一次</span>
+  <p><code>cfg</code> 命令是新固件才有的，<b>需要在 WSL 里手动构建烧写一次</b>；之后改参数就不再需要烧写了。</p>
+</div>
+
+<h3>v2.1.1 — 2026-12-11</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:38%">改动</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td><b>ODR 下拉补齐高档位</b></td><td>候选值从 <code>104~1666</code> 扩到 <code>104~6664</code>（新增 3332 / 6664），和固件 <code>encode_odr()</code> 对齐</td></tr>
+<tr><td><b>读到未知 ODR 不再显示空白</b></td><td><code>sdkconfig</code> 里是自定义值时，临时追加进候选并选中，不再因为 <code>readonly</code> 而显示空</td></tr>
+<tr><td><b>设备配置页自动刷新</b></td><td>每次切到该页重新读 <code>sdkconfig</code>，不再停留在打开时的快照</td></tr>
+<tr><td><b>实时页自动同步 ODR / 量程</b></td><td>每次进入实时模式从 <code>sdkconfig</code> 重新带一次，换算系数 <code>_asc</code> / <code>_gsc</code> 一起更新</td></tr>
+<tr><td><b>非法 ODR 提示更明确</b></td><td>填 6667 之类的值会提示硬件档位列表，并指出最高档是 6664 不是 6667</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>v2.1.0 — 2026-12-11</h3>
+<p>这一版全在修「点开始采集没反应」和「烧写打不开串口」，并让串口自动切换。</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:38%">改动</th><th>说明</th></tr></thead>
+<tbody>
+<tr><td><b>烧写自动切换串口</b>（新增）</td><td>点「构建 + 烧写」自动 <code>usbipd attach</code> 到 WSL，烧完 <code>detach</code> 还给 Windows；「构建」不碰串口</td></tr>
+<tr><td><b>停止采集释放串口</b>（修复）</td><td>以前停止后 COM 句柄不关，别的程序打不开；现在线程退出时关闭并等它结束</td></tr>
+<tr><td><b>采集前自动开 USB 流</b>（修复）</td><td>启动时发一次 <code>stream usb on</code>，不依赖固件 <code>USB_STREAM_DEFAULT_ON</code></td></tr>
+<tr><td><b>Windows 串口 DCB</b>（修复）</td><td>打开 COM 口后补设 DCB、64K 缓冲、读超时改为「有多少读多少」，避免阻塞到读满</td></tr>
+<tr><td><b>idf.py 误报</b>（修复）</td><td>构建前自动对齐 CMakeCache 的 <code>PYTHON</code>，不再要求 <code>fullclean</code></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>v2.0.0 — 2026-12-11</h3>
+<ul>
+  <li>新增 <b>ESP32-S3 六轴 IMU 实时采集</b>：Wi-Fi UDP / USB 串口 / 模拟数据三种来源，六个轴六个独立图框，界面与文件回放页一致</li>
+  <li>新增 <b>设备配置页</b>：读写 WSL 工程的 <code>sdkconfig</code>，页内调 ESP-IDF 构建与烧写</li>
+  <li>版本号从 1.0.4 起跳至 2.0.0（按「新增成体系模块 / 新增整页」进 MAJOR）</li>
+</ul>
+
+<h3>1.0.4 及更早</h3>
+<p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
+
+<footer>
+  波形分析器 v2.2.1 · 使用说明 · 周晓伟 · 2026-12-11
+</footer>
+
+</main>
+</div>
+</body>
+</html>
