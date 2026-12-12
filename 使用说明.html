@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>波形分析器 · 使用说明 v2.2.2</title>
+<title>波形分析器 · 使用说明 v2.3.0</title>
 <style>
   :root{
     --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
@@ -152,7 +152,7 @@
 
 <nav>
   <div class="brand">波形分析器</div>
-  <div class="ver">使用说明 · v2.2.2</div>
+  <div class="ver">使用说明 · v2.3.0</div>
   <a href="#s1">一、这个软件是干什么的</a>
   <a href="#s2">二、主界面总览</a>
   <a href="#s2b" class="sub">标签页一览</a>
@@ -174,7 +174,7 @@
 <header class="doc">
   <h1>波形分析器 · 使用说明</h1>
   <div class="meta">
-    <span><b>适用版本</b> v2.2.2</span>
+    <span><b>适用版本</b> v2.3.0</span>
     <span><b>更新日期</b> 2026-12-11</span>
     <span><b>作者</b> 周晓伟</span>
   </div>
@@ -189,6 +189,10 @@
 <div class="box tip">
   <span class="t">启动方式</span>
   <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
+</div>
+<div class="box warn">
+  <span class="t">v2.3.0 的主要变化</span>
+  <p><b>Wi-Fi 参数也能在线下发了。</b>SSID / 密码 / 目标 IP / 端口 / 每包帧数现在和采样率、量程一样走串口下发，立即生效并存入设备 NVS，不用再为改 Wi-Fi 反复烧写。首次需烧写一次新版固件把 Wi-Fi 功能编进去，之后就免烧写。详见第四、九节。</p>
 </div>
 <div class="box warn">
   <span class="t">v2.2.2 的主要变化</span>
@@ -369,8 +373,9 @@
 </div>
 
 <div class="box danger">
-  <span class="t">下面这些是编译期默认值</span>
-  <p>端口、引脚、Wi-Fi 这些仍是<b>编译期配置</b>。点「写入 sdkconfig」只是改了工程里的文本文件，<b>要在 WSL 里手动构建烧写才真正进固件</b>（v2.2.0 起界面不再有烧写按钮）。日常调参不用走这条。</p>
+  <span class="t">哪些能在线下发，哪些要烧写</span>
+  <p><b>采样率 / 量程 / Wi-Fi 参数</b>都能在线下发：连上设备后点对应「下发到设备」，立即生效并存入设备 NVS，<b>不用烧写</b>。点「写入 sdkconfig」只是改工程里的文本文件，属于编译期默认值，要在 WSL 里手动构建烧写才进固件（v2.2.0 起界面不再有烧写按钮）。日常调参走在线下发这条。</p>
+  <p>唯一例外：<b>Wi-Fi 功能本身要先用新版固件烧写一次</b>，把 Wi-Fi 代码和 <code>wifi</code> 命令编进去。烧过这一次之后，SSID / 密码 / IP / 端口 / 帧数就都能免烧写在线改了。</p>
 </div>
 
 <h3>① 工程目录</h3>
@@ -396,19 +401,26 @@
 </table>
 </div>
 
-<h3>③ Wi-Fi / UDP 实时传输</h3>
+<h3>③ Wi-Fi / UDP 实时传输（可在线下发，免烧写）</h3>
+<p>先在「在线配置」区点「连接设备」，再填好下面的值，点<b>「下发到设备（免烧写）」</b>。固件收到后立即生效并存入 NVS，断电重启也保留。点「从设备读取」可回读板子当前实际值。</p>
 <div class="tw">
 <table>
 <thead><tr><th style="width:192px">字段</th><th>说明</th></tr></thead>
 <tbody>
-<tr><td>启用 Wi-Fi UDP 推流</td><td>勾上板子才会发 UDP</td></tr>
-<tr><td>SSID / 密码</td><td>板子要连的<b>路由器</b>。默认的 <code>MyWiFiSSID</code> 是占位符，必须改成真实的</td></tr>
+<tr><td>启用 Wi-Fi UDP 推流</td><td>勾上板子才会连 Wi-Fi 并发 UDP；取消勾选则只停推流，参数仍保留</td></tr>
+<tr><td>SSID / 密码</td><td>板子要连的<b>路由器</b>。默认的 <code>MyWiFiSSID</code> 是占位符，必须改成真实的。开放网络密码留空</td></tr>
 <tr><td>目标主机 IP</td><td><b>这台电脑的 IP</b>（不是板子的）。要填真实网卡地址，见第六节</td></tr>
 <tr><td>目标端口</td><td>默认 5005，要和波形页「UDP 端口」一致</td></tr>
-<tr><td>每包帧数</td><td>默认 20。416 Hz 下约 20.8 包/秒</td></tr>
+<tr><td>每包帧数</td><td>默认 20。416 Hz 下约 20.8 包/秒。调小延迟低、调大开销小；只影响 Wi-Fi，不影响 USB</td></tr>
 <tr><td>用本机 IP</td><td>一键把本机 IP 填进「目标主机 IP」</td></tr>
+<tr><td>下发到设备（免烧写）</td><td>把上面 6 项一次性下发，走 <code>wifi ssid/pass/ip/port/batch/enable</code> 串口命令，立即生效并存 NVS</td></tr>
+<tr><td>从设备读取</td><td>回读板子当前 Wi-Fi 配置（含是否已连上路由器）</td></tr>
 </tbody>
 </table>
+</div>
+<div class="box tip">
+  <span class="t">和采样率一样的实现</span>
+  <p>Wi-Fi 参数现在和 ODR / 量程走同一套机制：串口命令下发 → 立即生效 → 存 NVS → 开机自动读回。首次需要烧写一次新版固件把 <code>wifi</code> 命令编进去，之后就不用再烧写了。</p>
 </div>
 
 <h3>④ USB 与本地存储</h3>
@@ -442,7 +454,8 @@
 <h3>典型流程</h3>
 <ol>
   <li><b>调采样率 / 量程</b>（最常见）：「在线配置」区选串口 → 连接设备 → 改三个下拉 → 下发到设备 → 回「波形」页开始采集。<b>全程不烧写</b></li>
-  <li><b>改端口 / Wi-Fi / 引脚</b>：点「读取配置」→ 改 → 「写入 sdkconfig」→ 在 WSL 里手动构建烧写</li>
+  <li><b>改 Wi-Fi 参数</b>：连上设备 → 在 Wi-Fi 区填 SSID / 密码 / 目标 IP / 端口 / 帧数 → 点「下发到设备（免烧写）」→ 回「波形」页选 Wi-Fi UDP 接收。<b>不用烧写</b>（前提是已烧过带 <code>wifi</code> 命令的新版固件）</li>
+  <li><b>改芯片 / SPI / INT1 / USB 默认值</b>：点「读取配置」→ 改 → 「写入 sdkconfig」→ 在 WSL 里手动构建烧写</li>
 </ol>
 
 <h3>界面和固件怎么同步</h3>
@@ -451,6 +464,7 @@
 <thead><tr><th style="width:34%">界面上的东西</th><th>什么时候刷新</th></tr></thead>
 <tbody>
 <tr><td>「在线配置」三个下拉</td><td><b>连接设备时</b>读一次固件实际值；每次下发后<b>以设备回读为准</b>再刷新一次（v2.2.0 起）</td></tr>
+<tr><td>Wi-Fi 表单</td><td><b>连接设备时</b>随 <code>cfg</code> 回读回填；每次下发后也以设备回读为准刷新（v2.3.0 起）。也可点「从设备读取」手动读</td></tr>
 <tr><td>设备配置页其它表单</td><td><b>每次切到这一页</b>都会重新读一遍 <code>sdkconfig</code>（v2.1.1 起）；也可以随时点「读取配置」手动刷新</td></tr>
 <tr><td>实时采集页的 ODR / 量程</td><td><b>开始采集前</b>先跟固件核对一次（v2.2.0 起），拿到的才是真正生效的值；没连设备时仍从 <code>sdkconfig</code> 带</td></tr>
 <tr><td>实际采样率 / 数值换算</td><td>看的是<b>板子里跑的固件</b>，不是文件。在线下发立即生效；改 <code>sdkconfig</code> 则必须手动烧写</td></tr>
@@ -503,7 +517,8 @@ usbipd detach --busid 1-4</code></pre>
 <tr><td>WSL 里 <code>ls /dev/ttyACM*</code> 没有输出</td><td>同上，或线只供电不传数据</td><td>换数据线；重新 attach</td></tr>
 <tr><td>波形页「USB 串口」列表是空的</td><td>板子还被 WSL 占着</td><td>在「设备配置」页点「连接设备」会自动还回来，或手工 <code>usbipd detach --busid 1-4</code></td></tr>
 <tr><td>日志报 <code>idf.py: command not found</code></td><td>ESP-IDF 环境没激活</td><td>程序会自动找 <code>~/.espressif/tools/activate_idf_*.sh</code>；都没有就在 WSL 里用 EIM 装一遍</td></tr>
-<tr><td>UDP 一直 0 帧</td><td>目标 IP / 端口填错，或防火墙拦了</td><td>核对 IP、端口；放行防火墙</td></tr>
+<tr><td>UDP 一直 0 帧</td><td>目标 IP / 端口填错、防火墙拦了，或 Wi-Fi 没连上 / 参数没下发</td><td>点「从设备读取」看 <code>conn</code> 是否为 1、IP / 端口是否正确；核对波形页 UDP 端口；放行防火墙</td></tr>
+<tr><td>Wi-Fi 下发后没反应 / 读不到配置</td><td>固件还是旧版（没有 <code>wifi</code> 命令），或没先连接设备</td><td>先在 WSL 构建烧写一次新版固件；在「在线配置」区点「连接设备」后再下发</td></tr>
 <tr><td>USB 一直 0 帧</td><td>固件没开 USB 推流，或帧被换行转换改坏</td><td>v2.1.0 会自动发 <code>stream usb on</code>；若仍 0 帧，确认 <code>sdkconfig</code> 里是 <code>CONFIG_NEWLIB_STDOUT_LINE_ENDING_LF=y</code>（CRLF 会把二进制帧撑成 33 字节，CRC 全错）</td></tr>
 <tr><td>数值明显偏大 / 偏小</td><td>波形页量程和固件量程不一致</td><td>两处改成同一个值</td></tr>
 <tr><td>丢帧数一直涨</td><td>每包帧数太大或网络抖动</td><td>每包帧数调小到 10，靠近路由器</td></tr>
@@ -534,6 +549,21 @@ usbipd detach --busid 1-4</code></pre>
 </div>
 
 <h2 id="s9"><span class="num">九</span>版本更新记录</h2>
+
+<h3>v2.3.0 — 2026-12-12</h3>
+<p>Wi-Fi UDP 参数改成在线下发，和采样率 / 量程同一套机制（MINOR）。</p>
+<ul>
+  <li><b>固件新增 <code>wifi</code> 串口命令</b>：<code>wifi ssid/pass/ip/port/batch/enable</code> 逐项设置，
+      <code>wifi</code> / <code>cfg</code> 回显多一行 <code>WIFI en=... ssid=... ip=... port=... batch=... conn=...</code>。
+      Wi-Fi 参数和 ODR / 量程一起存进 NVS，下发即生效、断电保留。</li>
+  <li><b>Wi-Fi 传输支持运行时重配</b>：改 IP / 端口 / 帧数不重建任务；改 SSID / 密码自动重连。
+      <code>sdkconfig</code> 里的 Wi-Fi 值降为开机默认值。</li>
+  <li><b>首次仍需烧写一次新版固件</b>把 Wi-Fi 代码和 <code>wifi</code> 命令编进去（此前
+      <code>CONFIG_IMU_WIFI_ENABLE</code> 未开启）；之后 SSID / 密码 / IP / 端口 / 帧数都能免烧写在线改。</li>
+  <li>界面 Wi-Fi 区新增「下发到设备（免烧写）」「从设备读取」，走「在线配置」的串口连接；
+      连接设备时自动回读回填。「写入 sdkconfig」保留为编译期默认值入口。</li>
+  <li>固件已用 ESP-IDF v5.4.5 <code>idf.py build</code> 编译通过。</li>
+</ul>
 
 <h3>v2.2.2 — 2026-12-12</h3>
 <p>修复 2.2.1 引入的采集崩溃（PATCH）。</p>
@@ -615,7 +645,7 @@ usbipd detach --busid 1-4</code></pre>
 <p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
 
 <footer>
-  波形分析器 v2.2.2 · 使用说明 · 周晓伟 · 2026-12-12
+  波形分析器 v2.3.0 · 使用说明 · 周晓伟 · 2026-12-12
 </footer>
 
 </main>

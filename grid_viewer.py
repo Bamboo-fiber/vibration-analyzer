@@ -147,7 +147,7 @@ BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
 #   MAJOR  大功能 / 不兼容改动（文件格式、界面大改）→ +1，后两位置 0
 #   MINOR  新增小功能（多一个开关、多一列、多一张图）→ +1，补丁位置 0
 #   PATCH  只修 bug、不改行为 → +1
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.3.0"
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
 # IMU 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
@@ -19550,6 +19550,17 @@ class ImuDevicePanel(tk.Frame):
         self.lbl_local_ip = ttk.Label(box2, text="", foreground="#666")
         self.lbl_local_ip.grid(row=6, column=0, columnspan=3, sticky="w",
                                pady=(4, 0))
+        row_wifi = ttk.Frame(box2)
+        row_wifi.grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.btn_wifi_query = ttk.Button(row_wifi, text="从设备读取",
+                                         command=self._query_wifi)
+        self.btn_wifi_query.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_wifi_push = ttk.Button(row_wifi, text="下发到设备（免烧写）",
+                                        command=self._push_wifi)
+        self.btn_wifi_push.pack(side=tk.LEFT)
+        ttk.Label(box2, text="在线下发走「在线配置」的串口连接（先点连接设备）。",
+                  foreground="#666").grid(row=8, column=0, columnspan=3,
+                                          sticky="w", pady=(4, 0))
 
         box3 = ttk.LabelFrame(wrap, text=" USB 与本地存储 ", padding=10)
         box3.grid(row=2, column=0, sticky="nsew", padx=(0, 10))
@@ -19567,9 +19578,10 @@ class ImuDevicePanel(tk.Frame):
 
         box4 = ttk.LabelFrame(wrap, text=" 写入 sdkconfig（编译期默认值） ", padding=10)
         box4.grid(row=2, column=1, sticky="nsew")
-        ttk.Label(box4, text="端口、引脚、Wi-Fi 这些是编译期配置：\n"
-                             "写入后要在 WSL 里手动构建烧写才生效。\n"
-                             "写入前会自动备份 sdkconfig。",
+        ttk.Label(box4, text="芯片 / SPI / INT1 / USB 是编译期配置，写入后要手动烧写。\n"
+                             "Wi-Fi 参数现在也能在线下发了：在「在线配置」连上设备后，\n"
+                             "用 Wi-Fi 区的「下发到设备」即可（免烧写，存入设备 NVS）。\n"
+                             "这里的 sdkconfig 只是编译默认值，写入前自动备份。",
                   foreground="#444", justify="left").pack(anchor="w")
         rowb = ttk.Frame(box4)
         rowb.pack(anchor="w", pady=8)
@@ -19714,6 +19726,17 @@ class ImuDevicePanel(tk.Frame):
             text="设备当前配置：ODR %d Hz · 加速度 ±%d g · 陀螺 ±%d °/s"
                  % (odr, afs, gfs), foreground="#1a6b2f")
         self._log("[在线] 设备配置 ODR=%d accfs=%d gyrfs=%d" % (odr, afs, gfs))
+        # 新版固件的 cfg 回显会紧跟一行 WIFI，用它回填 Wi-Fi 表单
+        wc = self._parse_wifi_line(data)
+        if wc is not None:
+            self.var_wifi.set(bool(wc["en"]))
+            for w, val in ((self.sp_ssid, wc["ssid"]), (self.sp_ip, wc["ip"])):
+                w.delete(0, "end")
+                w.insert(0, val)
+            for w, val in ((self.sp_tport, wc["port"]), (self.sp_batch, wc["batch"])):
+                w.delete(0, "end")
+                w.insert(0, str(val))
+            self._update_ip_hint()
 
     def _push_cfg(self):
         if self.link is None:
@@ -19746,6 +19769,103 @@ class ImuDevicePanel(tk.Frame):
             return
         self._log("[在线] 已下发 %s" % cmd.strip())
         self._query_cfg()          # 以设备回读为准，不信本地状态
+
+    # ---------------- Wi-Fi 在线配置（免烧写） ----------------
+
+    @staticmethod
+    def _parse_wifi_line(data):
+        """解析固件的 WIFI 回显行，返回 dict 或 None。"""
+        m = re.search(
+            rb"WIFI\s+en=(\d+)\s+ssid=(\S*)\s+ip=(\S*)\s+port=(\d+)\s+"
+            rb"batch=(\d+)\s+conn=(\d+)", data)
+        if not m:
+            return None
+        return {
+            "en": int(m.group(1)),
+            "ssid": m.group(2).decode("utf-8", "replace"),
+            "ip": m.group(3).decode("utf-8", "replace"),
+            "port": int(m.group(4)),
+            "batch": int(m.group(5)),
+            "conn": int(m.group(6)),
+        }
+
+    def _query_wifi(self):
+        if self.link is None:
+            messagebox.showwarning("Wi-Fi 在线配置", "请先在「在线配置」区点「连接设备」",
+                                   parent=self)
+            return
+        try:
+            self.link.write(b"wifi\r\n")
+        except Exception as e:                          # noqa: BLE001
+            messagebox.showerror("读取失败", str(e), parent=self)
+            return
+        data = self._read_text(1.2)
+        cfg = self._parse_wifi_line(data)
+        if cfg is None:
+            messagebox.showwarning(
+                "Wi-Fi 在线配置",
+                "没读到 Wi-Fi 配置——固件可能还是旧版（没有 wifi 命令）。\n"
+                "需要先在 WSL 里构建烧写一次新版固件。", parent=self)
+            self._log("[Wi-Fi] wifi 无响应：%r" % data[-200:])
+            return
+        self.var_wifi.set(bool(cfg["en"]))
+        for w, val in ((self.sp_ssid, cfg["ssid"]), (self.sp_ip, cfg["ip"])):
+            w.delete(0, "end")
+            w.insert(0, val)
+        for w, val in ((self.sp_tport, cfg["port"]), (self.sp_batch, cfg["batch"])):
+            w.delete(0, "end")
+            w.insert(0, str(val))
+        self._update_ip_hint()
+        conn_txt = "已连上" if cfg["conn"] else "未连接"
+        self._log("[Wi-Fi] 设备配置：en=%d ssid=%s -> %s:%d batch=%d（Wi-Fi %s）"
+                  % (cfg["en"], cfg["ssid"], cfg["ip"], cfg["port"],
+                     cfg["batch"], conn_txt))
+
+    def _push_wifi(self):
+        if self.link is None:
+            messagebox.showwarning("Wi-Fi 在线配置", "请先在「在线配置」区点「连接设备」",
+                                   parent=self)
+            return
+        ip = self.sp_ip.get().strip()
+        ssid = self.sp_ssid.get()
+        try:
+            tport = int(self.sp_tport.get())
+            batch = int(self.sp_batch.get())
+        except ValueError:
+            messagebox.showerror("Wi-Fi 在线配置", "目标端口 / 每包帧数不是整数", parent=self)
+            return
+        if not (1 <= tport <= 65535 and 1 <= batch <= 40):
+            messagebox.showerror("Wi-Fi 在线配置", "端口 1-65535，每包帧数 1-40", parent=self)
+            return
+        if not ssid:
+            messagebox.showerror("Wi-Fi 在线配置", "SSID 不能为空", parent=self)
+            return
+        en = 1 if self.var_wifi.get() else 0
+        # 逐条下发；固件每条都立即生效并写 NVS。用 | 作密码值边界，
+        # 参数值本身用引号包裹后拼接，固件侧按行首关键字解析。
+        cmds = [
+            "wifi ssid %s" % ssid,
+            "wifi pass %s" % self.sp_pw.get(),
+            "wifi ip %s" % ip,
+            "wifi port %d" % tport,
+            "wifi batch %d" % batch,
+            "wifi enable %d" % en,
+        ]
+        try:
+            for c in cmds:
+                self.link.write((c + "\r\n").encode("utf-8"))
+                time.sleep(0.06)
+        except Exception as e:                          # noqa: BLE001
+            messagebox.showerror("下发失败", str(e), parent=self)
+            return
+        data = self._read_text(1.5)
+        if b"ERR" in data:
+            messagebox.showerror("Wi-Fi 下发失败", "设备拒绝了参数：\n%s"
+                                 % data[-300:].decode("utf-8", "replace"), parent=self)
+            self._log("[Wi-Fi] 下发被拒：%r" % data[-300:])
+            return
+        self._log("[Wi-Fi] 已下发 6 项参数到设备（立即生效并存入 NVS）")
+        self._query_wifi()          # 以设备回读为准
 
     # ---------------- 配置读写 ----------------
 
@@ -19878,9 +19998,9 @@ class ImuDevicePanel(tk.Frame):
         messagebox.showinfo(
             "配置已写入",
             "已更新 sdkconfig。\n\n"
-            "端口、引脚、Wi-Fi 这些是编译期配置，要在 WSL 里手动构建烧写才生效"
-            "（界面不再提供烧写按钮）。\n\n"
-            "只想改采样率 / 量程的话，用上面的「在线配置」下发即可，不用烧写。",
+            "芯片 / SPI / INT1 / USB 是编译期配置，要在 WSL 里手动构建烧写才生效。\n\n"
+            "采样率 / 量程 用「在线配置」下发，Wi-Fi 参数用 Wi-Fi 区的"
+            "「下发到设备」，都不用烧写（已存入设备 NVS）。",
             parent=self)
 
     # ---------------- 日志 ----------------
