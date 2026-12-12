@@ -147,7 +147,7 @@ BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
 #   MAJOR  大功能 / 不兼容改动（文件格式、界面大改）→ +1，后两位置 0
 #   MINOR  新增小功能（多一个开关、多一列、多一张图）→ +1，补丁位置 0
 #   PATCH  只修 bug、不改行为 → +1
-APP_VERSION = "2.3.2"
+APP_VERSION = "2.3.3"
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
 # IMU 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
@@ -19484,6 +19484,8 @@ class ImuDevicePanel(tk.Frame):
         self.btn_disc.pack(side=tk.LEFT)
         self.lbl_dev = ttk.Label(r0, text="未连接", foreground="#666")
         self.lbl_dev.pack(side=tk.LEFT, padx=12)
+        self.lbl_fw = ttk.Label(r0, text="", foreground="#666")
+        self.lbl_fw.pack(side=tk.LEFT, padx=6)
 
         r1 = ttk.Frame(box0)
         r1.pack(fill=tk.X, pady=(8, 0))
@@ -19690,7 +19692,34 @@ class ImuDevicePanel(tk.Frame):
         self.btn_disc.configure(state="disabled")
         self.cb_port.configure(state="readonly")
         self.lbl_dev.configure(text="未连接", foreground="#666")
+        self.lbl_fw.configure(text="")
         self.lbl_live.configure(text="")
+
+    @staticmethod
+    def _parse_ver_line(data):
+        """解析固件的 VER 回显行，返回 (版本, 构建时间) 或 None。"""
+        m = re.search(rb"VER fw=(\S+) build=(.+)", data)
+        if not m:
+            return None
+        build = m.group(2).decode("utf-8", "replace").strip()
+        return m.group(1).decode("utf-8", "replace"), build
+
+    def _show_fw_version(self, data):
+        ver = self._parse_ver_line(data)
+        if ver is None:
+            self.lbl_fw.configure(
+                text="固件版本：未知（旧版固件无版本号，需烧写新版）",
+                foreground="#b3261e")
+            return
+        fw, build = ver
+        self.lbl_fw.configure(text="设备固件 v%s（构建 %s）" % (fw, build))
+        if fw != APP_VERSION:
+            self.lbl_fw.configure(
+                text="设备固件 v%s（构建 %s）≠ 上位机 v%s，建议烧写"
+                     % (fw, build, APP_VERSION), foreground="#b3261e")
+        else:
+            self.lbl_fw.configure(foreground="#1a6b2f")
+        self._log("[在线] 设备固件 v%s 构建 %s" % (fw, build))
 
     def _query_cfg(self):
         if self.link is None:
@@ -19702,6 +19731,7 @@ class ImuDevicePanel(tk.Frame):
             messagebox.showerror("读取失败", str(e), parent=self)
             return
         data = self._read_text(1.2)
+        self._show_fw_version(data)     # 顺带回读固件版本并显示
         parsed = self._parse_cfg_line(data)
         if parsed is None:
             self.lbl_live.configure(

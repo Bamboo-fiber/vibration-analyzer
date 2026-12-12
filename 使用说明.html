@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>波形分析器 · 使用说明 v2.3.2</title>
+<title>波形分析器 · 使用说明 v2.3.3</title>
 <style>
   :root{
     --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
@@ -152,7 +152,7 @@
 
 <nav>
   <div class="brand">波形分析器</div>
-  <div class="ver">使用说明 · v2.3.2</div>
+  <div class="ver">使用说明 · v2.3.3</div>
   <a href="#s1">一、这个软件是干什么的</a>
   <a href="#s2">二、主界面总览</a>
   <a href="#s2b" class="sub">标签页一览</a>
@@ -174,7 +174,7 @@
 <header class="doc">
   <h1>波形分析器 · 使用说明</h1>
   <div class="meta">
-    <span><b>适用版本</b> v2.3.2</span>
+    <span><b>适用版本</b> v2.3.3</span>
     <span><b>更新日期</b> 2026-12-11</span>
     <span><b>作者</b> 周晓伟</span>
   </div>
@@ -189,6 +189,10 @@
 <div class="box tip">
   <span class="t">启动方式</span>
   <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
+</div>
+<div class="box warn">
+  <span class="t">v2.3.3 的主要变化</span>
+  <p><b>固件带版本号，连上就知道烧没烧进去。</b>固件现在有语义版本 + 编译时间戳：上电自动打印一行 <code>VER fw=… build=…</code>，发 <code>cfg</code> 也会回显。上位机「在线配置」区连接设备后直接显示「设备固件 vX.Y.Z（构建时间）」，和上位机版本不一致会<b>红色提示需烧写</b>。这样不用再猜板子里是哪版。详见第四、五节。</p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.2 的主要变化</span>
@@ -369,6 +373,7 @@
 </div>
 <ol>
   <li>选串口（点「刷新」重新枚举），点<b>连接设备</b>。板子若被 WSL 占着，会自动还回 Windows。</li>
+  <li>连上后会在串口行右侧显示<b>设备固件版本和构建时间</b>（v2.3.3 起）：和上位机版本一致是绿色，不一致会红色提示「建议烧写」。这就是判断固件有没有烧进去的依据。固件也支持 <code>ver</code> 命令单独查询。</li>
   <li>连上后自动读一次设备当前配置，填进下面三个下拉框。</li>
   <li>改好<b>采样率 ODR</b> / <b>加速度量程</b> / <b>陀螺量程</b>，点<b>下发到设备</b>。</li>
   <li>绿色那行显示的是设备回读到的实际值——<b>以它为准</b>，不信本地状态。</li>
@@ -556,6 +561,14 @@ usbipd detach --busid 1-4</code></pre>
 
 <h2 id="s9"><span class="num">九</span>版本更新记录</h2>
 
+<h3>v2.3.3 — 2026-12-12</h3>
+<p>固件引入版本号与编译时间戳，上位机连接后可回读显示（PATCH，配套固件需重新烧写一次）。</p>
+<ul>
+  <li>固件新增 <code>FW_VERSION</code> 和 <code>__DATE__ __TIME__</code> 编译戳，上电打印、<code>cfg</code> 回显、<code>ver</code> 命令都带 <code>VER fw=… build=…</code>。</li>
+  <li>上位机连接设备后在串口行显示「设备固件 vX.Y.Z（构建时间）」，与上位机版本不一致时红色提示需烧写。</li>
+  <li>解决"不知道板子里烧的是哪版固件"的问题。</li>
+</ul>
+
 <h3>v2.3.2 — 2026-12-12</h3>
 <p>整个设备配置页合并为单个「下发到设备」总按钮（PATCH，纯界面改动，不用重新烧固件）。</p>
 <ul>
@@ -673,7 +686,7 @@ usbipd detach --busid 1-4</code></pre>
 <p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
 
 <footer>
-  波形分析器 v2.3.2 · 使用说明 · 周晓伟 · 2026-12-12
+  波形分析器 v2.3.3 · 使用说明 · 周晓伟 · 2026-12-12
 </footer>
 
 </main>
