@@ -147,7 +147,7 @@ BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
 #   MAJOR  大功能 / 不兼容改动（文件格式、界面大改）→ +1，后两位置 0
 #   MINOR  新增小功能（多一个开关、多一列、多一张图）→ +1，补丁位置 0
 #   PATCH  只修 bug、不改行为 → +1
-APP_VERSION = "2.3.1"
+APP_VERSION = "2.3.2"
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
 # IMU 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
@@ -19501,7 +19501,9 @@ class ImuDevicePanel(tk.Frame):
         self.cb_gfs_live.pack(side=tk.LEFT, padx=6)
         ttk.Button(r1, text="读取设备配置",
                    command=self._query_cfg).pack(side=tk.LEFT, padx=(12, 4))
-        ttk.Button(r1, text="下发到设备", command=self._push_cfg).pack(side=tk.LEFT)
+        self.btn_push_all = ttk.Button(r1, text="下发到设备（免烧写）",
+                                       command=self._push_all)
+        self.btn_push_all.pack(side=tk.LEFT)
 
         self.lbl_live = ttk.Label(box0, text="", foreground="#1a6b2f")
         self.lbl_live.pack(anchor="w", pady=(6, 0))
@@ -19550,15 +19552,10 @@ class ImuDevicePanel(tk.Frame):
         self.lbl_local_ip = ttk.Label(box2, text="", foreground="#666")
         self.lbl_local_ip.grid(row=6, column=0, columnspan=3, sticky="w",
                                pady=(4, 0))
-        row_wifi = ttk.Frame(box2)
-        row_wifi.grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        self.btn_wifi_push = ttk.Button(row_wifi, text="下发到设备（免烧写）",
-                                        command=self._push_wifi)
-        self.btn_wifi_push.pack(side=tk.LEFT)
-        ttk.Label(box2, text="连接设备后填好参数，点上面按钮一次下发；"
-                             "回读值会自动填回表单。",
-                  foreground="#666").grid(row=8, column=0, columnspan=3,
-                                          sticky="w", pady=(4, 0))
+        ttk.Label(box2, text="填好后点左上角「在线配置」的「下发到设备（免烧写）」，"
+                             "采样率/量程和 Wi-Fi 一起下发；回读值自动填回表单。",
+                  foreground="#666").grid(row=7, column=0, columnspan=3,
+                                          sticky="w", pady=(8, 0))
 
         box3 = ttk.LabelFrame(wrap, text=" USB 与本地存储 ", padding=10)
         box3.grid(row=2, column=0, sticky="nsew", padx=(0, 10))
@@ -19577,8 +19574,8 @@ class ImuDevicePanel(tk.Frame):
         box4 = ttk.LabelFrame(wrap, text=" 写入 sdkconfig（编译期默认值） ", padding=10)
         box4.grid(row=2, column=1, sticky="nsew")
         ttk.Label(box4, text="芯片 / SPI / INT1 / USB 是编译期配置，写入后要手动烧写。\n"
-                             "Wi-Fi 参数现在也能在线下发了：在「在线配置」连上设备后，\n"
-                             "用 Wi-Fi 区的「下发到设备」即可（免烧写，存入设备 NVS）。\n"
+                             "采样率 / 量程 / Wi-Fi 参数都在「在线配置」里，\n"
+                             "连上设备后点「下发到设备（免烧写）」一次全部下发。\n"
                              "这里的 sdkconfig 只是编译默认值，写入前自动备份。",
                   foreground="#444", justify="left").pack(anchor="w")
         rowb = ttk.Frame(box4)
@@ -19767,6 +19764,73 @@ class ImuDevicePanel(tk.Frame):
             return
         self._log("[在线] 已下发 %s" % cmd.strip())
         self._query_cfg()          # 以设备回读为准，不信本地状态
+
+    def _push_all(self):
+        """一个按钮下发全部：采样率/量程 + Wi-Fi 六项，全程免烧写。"""
+        if self.link is None:
+            messagebox.showwarning("在线配置", "请先点「连接设备」", parent=self)
+            return
+
+        # --- 采样率 / 量程 ---
+        try:
+            odr = int(self.cb_odr_live.get())
+            afs = int(self.cb_afs_live.get())
+            gfs = int(self.cb_gfs_live.get())
+        except ValueError:
+            messagebox.showerror("在线配置", "有数值项不是整数", parent=self)
+            return
+        if odr not in IMU_ODR_STEPS:
+            messagebox.showerror(
+                "在线配置",
+                "ODR 只支持这几个档位（LSM6DSO 的硬件步进）：\n"
+                "104 / 208 / 416 / 833 / 1666 / 3332 / 6664 Hz", parent=self)
+            return
+
+        # --- Wi-Fi 六项 ---
+        ssid = self.sp_ssid.get()
+        pw = self.sp_pw.get()
+        ip = self.sp_ip.get().strip()
+        try:
+            tport = int(self.sp_tport.get())
+            batch = int(self.sp_batch.get())
+        except ValueError:
+            messagebox.showerror("在线配置", "目标端口 / 每包帧数不是整数", parent=self)
+            return
+        if not (1 <= tport <= 65535 and 1 <= batch <= 40):
+            messagebox.showerror("在线配置", "端口 1-65535，每包帧数 1-40", parent=self)
+            return
+        if not ssid:
+            messagebox.showerror("在线配置", "SSID 不能为空", parent=self)
+            return
+        if any("|" in v for v in (ssid, pw, ip)):
+            messagebox.showerror("在线配置",
+                                 "SSID / 密码 / IP 不能包含 '|' 字符", parent=self)
+            return
+        en = 1 if self.var_wifi.get() else 0
+
+        # cfg 先下发（纯参数，不碰 Wi-Fi 驱动）；wifi set 一次原子下发，
+        # 避免逐条改凭据触发 ESP_ERR_WIFI_STATE。两条命令间留足处理时间。
+        cfg_cmd = "cfg set %d %d %d" % (odr, afs, gfs)
+        wifi_cmd = "wifi set %s|%s|%s|%d|%d|%d" % (
+            ssid, pw, ip, tport, batch, en)
+        try:
+            self.link.write((cfg_cmd + "\r\n").encode("ascii"))
+            time.sleep(0.15)
+            self.link.write((wifi_cmd + "\r\n").encode("utf-8"))
+        except Exception as e:                          # noqa: BLE001
+            messagebox.showerror("下发失败", str(e), parent=self)
+            return
+        data = self._read_text(2.0)
+        if b"ERR" in data:
+            messagebox.showerror(
+                "下发失败",
+                "设备拒绝了参数（固件可能还是旧版，需先烧写新版）：\n%s"
+                % data[-400:].decode("utf-8", "replace"), parent=self)
+            self._log("[在线] 下发被拒：%r" % data[-400:])
+            return
+        self._log("[在线] 已一次下发 ODR=%d accfs=%d gyrfs=%d + Wi-Fi 六项"
+                  % (odr, afs, gfs))
+        self._query_cfg()          # 以设备回读为准，并回填 Wi-Fi 表单
 
     # ---------------- Wi-Fi 在线配置（免烧写） ----------------
 
