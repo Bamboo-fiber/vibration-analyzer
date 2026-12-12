@@ -147,7 +147,7 @@ BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
 #   MAJOR  大功能 / 不兼容改动（文件格式、界面大改）→ +1，后两位置 0
 #   MINOR  新增小功能（多一个开关、多一列、多一张图）→ +1，补丁位置 0
 #   PATCH  只修 bug、不改行为 → +1
-APP_VERSION = "2.3.3"
+APP_VERSION = "2.3.4"
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
 # IMU 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
@@ -18511,34 +18511,76 @@ def imu_list_ports():
 
 
 def imu_local_ipv4():
-    """本机 IPv4 候选：优先 192.168/10 段，WSL/Docker 的 172.16~31 排最后。"""
-    ips = set()
-    try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))         # 不真的发包，只为拿到出口网卡地址
-        ips.add(s.getsockname()[0])
-        s.close()
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ips.add(info[4][0])
-    except OSError:
-        pass
+    """本机 IPv4 候选（真实物理网卡优先）。
 
-    def rank(ip):
-        if ip.startswith("169.254."):
-            return 5
-        m = re.match(r"^172\.(\d+)\.", ip)
-        if m and 16 <= int(m.group(1)) <= 31:
-            return 4
-        if ip.startswith("192.168."):
+    VMware / WSL / Docker / 蓝牙 / APIPA 这些虚拟网卡的地址不能当目标主机 IP——
+    它们排到前面时，板子的 UDP 会发到一个没人监听的地址，表现就是"0 帧"。
+    Windows 上用 PowerShell 拿「网卡名 → IP」按名字过滤；其它平台退回 socket。
+    """
+    virt_marks = ("vmware", "virtual", "vethernet", "wsl", "docker",
+                  "hyper-v", "loopback", "bluetooth", "蓝牙", "tunnel",
+                  "vpn", "tap", "虚拟")
+
+    def is_virtual(name):
+        low = (name or "").lower()
+        return any(m in low for m in virt_marks)
+
+    def rank_name(name, ip):
+        low = (name or "").lower()
+        # 真实无线网卡排第一（板子连 Wi-Fi 时和它在同一网段）
+        if ("wlan" in low or "wi-fi" in low or "无线" in name
+                or "wireless" in low):
             return 0
-        if ip.startswith("10."):
+        if "ethernet" in low or "以太" in name or "本地连接" in name:
             return 1
         return 2
 
-    return sorted((i for i in ips if not i.startswith("127.")), key=rank)
+    pairs = []          # [(ip, iface_name)]
+    if os.name == "nt":
+        try:
+            import subprocess
+            ps = (
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "Get-NetIPAddress -AddressFamily IPv4 | "
+                "Where-Object { $_.IPAddress -ne '127.0.0.1' } | "
+                "ForEach-Object { \"$($_.IPAddress)|$($_.InterfaceAlias)\" }"
+            )
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True, text=True, timeout=6,
+                encoding="utf-8", errors="replace")
+            for line in out.stdout.splitlines():
+                if "|" in line:
+                    ip, _, name = line.partition("|")
+                    pairs.append((ip.strip(), name.strip()))
+        except Exception:                               # noqa: BLE001
+            pass
+
+    if not pairs:
+        # 兜底：socket 方式拿地址，但没有网卡名，只能靠地址段粗筛
+        ips = set()
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ips.add(s.getsockname()[0])
+            s.close()
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ips.add(info[4][0])
+        except OSError:
+            pass
+        pairs = [(ip, "") for ip in ips]
+
+    # 过滤：回环、APIPA、虚拟网卡
+    real = [(ip, name) for ip, name in pairs
+            if not ip.startswith("127.")
+            and not ip.startswith("169.254.")
+            and not is_virtual(name)]
+
+    real.sort(key=lambda p: (rank_name(p[1], p[0]), p[0]))
+    return [ip for ip, _ in real]
 
 
 def imu_to_posix(p):
