@@ -147,7 +147,7 @@ BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
 #   MAJOR  大功能 / 不兼容改动（文件格式、界面大改）→ +1，后两位置 0
 #   MINOR  新增小功能（多一个开关、多一列、多一张图）→ +1，补丁位置 0
 #   PATCH  只修 bug、不改行为 → +1
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
 # IMU 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
@@ -19188,10 +19188,6 @@ class ImuLivePanel(tk.Frame):
                     self.v_buf[k].append(acc[i] * asc)
                 for i, k in enumerate(("gx", "gy", "gz")):
                     self.v_buf[k].append(gyr[i] * gsc)
-                # 批量包没有序号，seq 是主机自己连着编的，靠它数不出丢帧；
-                # 解析器按包头时间戳的断档算好丢帧数放在 flags 里。
-                if flags:
-                    self.drops += int(flags)
                 if self._last_seq is not None:
                     d = (seq - self._last_seq - 1) & 0xFFFF
                     if 0 < d < 2000:
