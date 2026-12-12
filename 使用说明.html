@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>波形分析器 · 使用说明 v2.3.0</title>
+<title>波形分析器 · 使用说明 v2.3.1</title>
 <style>
   :root{
     --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
@@ -152,7 +152,7 @@
 
 <nav>
   <div class="brand">波形分析器</div>
-  <div class="ver">使用说明 · v2.3.0</div>
+  <div class="ver">使用说明 · v2.3.1</div>
   <a href="#s1">一、这个软件是干什么的</a>
   <a href="#s2">二、主界面总览</a>
   <a href="#s2b" class="sub">标签页一览</a>
@@ -174,7 +174,7 @@
 <header class="doc">
   <h1>波形分析器 · 使用说明</h1>
   <div class="meta">
-    <span><b>适用版本</b> v2.3.0</span>
+    <span><b>适用版本</b> v2.3.1</span>
     <span><b>更新日期</b> 2026-12-11</span>
     <span><b>作者</b> 周晓伟</span>
   </div>
@@ -189,6 +189,10 @@
 <div class="box tip">
   <span class="t">启动方式</span>
   <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
+</div>
+<div class="box warn">
+  <span class="t">v2.3.1 的主要变化</span>
+  <p><b>修复 Wi-Fi 下发卡顿，控制区改为单按钮。</b>旧版一次连发 6 条命令，Wi-Fi 连接过程中反复改配置被固件拒绝（<code>ESP_ERR_WIFI_STATE</code>），导致掉线重连、数据断流。现在 6 项合并成一条原子命令一次下发，Wi-Fi 区只保留「下发到设备」一个按钮。详见第四、九节。</p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.0 的主要变化</span>
@@ -464,7 +468,7 @@
 <thead><tr><th style="width:34%">界面上的东西</th><th>什么时候刷新</th></tr></thead>
 <tbody>
 <tr><td>「在线配置」三个下拉</td><td><b>连接设备时</b>读一次固件实际值；每次下发后<b>以设备回读为准</b>再刷新一次（v2.2.0 起）</td></tr>
-<tr><td>Wi-Fi 表单</td><td><b>连接设备时</b>随 <code>cfg</code> 回读回填；每次下发后也以设备回读为准刷新（v2.3.0 起）。也可点「从设备读取」手动读</td></tr>
+<tr><td>Wi-Fi 表单</td><td><b>连接设备时</b>随 <code>cfg</code> 回读回填；每次下发后也以设备回读为准刷新（v2.3.0 起）。v2.3.1 起只保留「下发到设备」一个按钮</td></tr>
 <tr><td>设备配置页其它表单</td><td><b>每次切到这一页</b>都会重新读一遍 <code>sdkconfig</code>（v2.1.1 起）；也可以随时点「读取配置」手动刷新</td></tr>
 <tr><td>实时采集页的 ODR / 量程</td><td><b>开始采集前</b>先跟固件核对一次（v2.2.0 起），拿到的才是真正生效的值；没连设备时仍从 <code>sdkconfig</code> 带</td></tr>
 <tr><td>实际采样率 / 数值换算</td><td>看的是<b>板子里跑的固件</b>，不是文件。在线下发立即生效；改 <code>sdkconfig</code> 则必须手动烧写</td></tr>
@@ -549,6 +553,20 @@ usbipd detach --busid 1-4</code></pre>
 </div>
 
 <h2 id="s9"><span class="num">九</span>版本更新记录</h2>
+
+<h3>v2.3.1 — 2026-12-12</h3>
+<p>修复 Wi-Fi 在线下发卡顿，控制区改为单按钮（PATCH，配套固件需重新烧写一次）。</p>
+<ul>
+  <li><b>根因</b>：旧版一次连发 6 条 <code>wifi</code> 命令，第一条让 Wi-Fi 进入 connecting，
+      后续命令再调 <code>esp_wifi_set_config()</code> 被固件拒绝
+      （<code>ESP_ERR_WIFI_STATE: state is connecting, cannot set config</code>），
+      SSID / 密码没写进去、板子反复掉线重连，数据一段一段地断。</li>
+  <li><b>固件新增原子命令 <code>wifi set ssid|pass|ip|port|batch|enable</code></b>：
+      6 项一条收齐再应用；改凭据时先断开、等连接退出后再 set_config，
+      只改 IP / 端口 / 帧数时完全不碰 Wi-Fi 驱动。</li>
+  <li><b>界面 Wi-Fi 区只留「下发到设备」一个按钮</b>：删掉「从设备读取」；
+      点一次即原子下发，回读值自动填回表单。</li>
+</ul>
 
 <h3>v2.3.0 — 2026-12-12</h3>
 <p>Wi-Fi UDP 参数改成在线下发，和采样率 / 量程同一套机制（MINOR）。</p>
@@ -645,7 +663,7 @@ usbipd detach --busid 1-4</code></pre>
 <p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
 
 <footer>
-  波形分析器 v2.3.0 · 使用说明 · 周晓伟 · 2026-12-12
+  波形分析器 v2.3.1 · 使用说明 · 周晓伟 · 2026-12-12
 </footer>
 
 </main>

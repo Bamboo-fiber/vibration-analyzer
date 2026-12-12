@@ -29,6 +29,22 @@
 
 ## 记录
 
+### 2.3.1 — 2026-12-12
+
+修复 Wi-Fi 在线下发卡顿，控制区改为单按钮（PATCH，配套固件需重新烧写一次）。
+
+- **根因**：v2.3.0 一次连发 6 条 `wifi` 命令，第一条让 Wi-Fi 进入 connecting，
+  后续命令再调 `esp_wifi_set_config()` 被固件拒绝
+  （`ESP_ERR_WIFI_STATE: state is connecting, cannot set config`），SSID / 密码
+  没写进去、板子反复 `run → init` 掉线重连，UDP 数据断流表现为「卡」。
+- **固件新增原子命令 `wifi set ssid|pass|ip|port|batch|enable`**：6 项一条收齐
+  再应用，只调用一次配置逻辑；改凭据时先 `esp_wifi_disconnect()`、等
+  `WIFI_EVENT_STA_DISCONNECTED` 后再 `set_config`，彻底避开 connecting 冲突；
+  仅改 IP / 端口 / 帧数时完全不碰 Wi-Fi 驱动（交给 TX 任务按 `s_cfg_gen` 更新）。
+- **界面 Wi-Fi 区只留「下发到设备（免烧写）」一个按钮**：删掉「从设备读取」；
+  `_push_wifi` 改为一条 `wifi set` 原子命令，回读值自动回填表单。
+- 固件已在 WSL 用 ESP-IDF v5.4.5 `idf.py build` 编译通过。
+
 ### 2.3.0 — 2026-12-12
 
 Wi-Fi UDP 参数改成在线下发，和采样率 / 量程同一套机制（MINOR）。

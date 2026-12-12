@@ -147,7 +147,7 @@ BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
 #   MAJOR  大功能 / 不兼容改动（文件格式、界面大改）→ +1，后两位置 0
 #   MINOR  新增小功能（多一个开关、多一列、多一张图）→ +1，补丁位置 0
 #   PATCH  只修 bug、不改行为 → +1
-APP_VERSION = "2.3.0"
+APP_VERSION = "2.3.1"
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
 # IMU 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
@@ -19552,13 +19552,11 @@ class ImuDevicePanel(tk.Frame):
                                pady=(4, 0))
         row_wifi = ttk.Frame(box2)
         row_wifi.grid(row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
-        self.btn_wifi_query = ttk.Button(row_wifi, text="从设备读取",
-                                         command=self._query_wifi)
-        self.btn_wifi_query.pack(side=tk.LEFT, padx=(0, 6))
         self.btn_wifi_push = ttk.Button(row_wifi, text="下发到设备（免烧写）",
                                         command=self._push_wifi)
         self.btn_wifi_push.pack(side=tk.LEFT)
-        ttk.Label(box2, text="在线下发走「在线配置」的串口连接（先点连接设备）。",
+        ttk.Label(box2, text="连接设备后填好参数，点上面按钮一次下发；"
+                             "回读值会自动填回表单。",
                   foreground="#666").grid(row=8, column=0, columnspan=3,
                                           sticky="w", pady=(4, 0))
 
@@ -19840,21 +19838,18 @@ class ImuDevicePanel(tk.Frame):
         if not ssid:
             messagebox.showerror("Wi-Fi 在线配置", "SSID 不能为空", parent=self)
             return
+        pw = self.sp_pw.get()
+        if "|" in ssid or "|" in pw or "|" in ip:
+            messagebox.showerror("Wi-Fi 在线配置",
+                                 "SSID / 密码 / IP 不能包含 '|' 字符", parent=self)
+            return
         en = 1 if self.var_wifi.get() else 0
-        # 逐条下发；固件每条都立即生效并写 NVS。用 | 作密码值边界，
-        # 参数值本身用引号包裹后拼接，固件侧按行首关键字解析。
-        cmds = [
-            "wifi ssid %s" % ssid,
-            "wifi pass %s" % self.sp_pw.get(),
-            "wifi ip %s" % ip,
-            "wifi port %d" % tport,
-            "wifi batch %d" % batch,
-            "wifi enable %d" % en,
-        ]
+        # 一条原子命令下发全部 6 项：固件一次收齐再应用，避免逐条下发时
+        # Wi-Fi 处于 connecting 反复 set_config 触发 ESP_ERR_WIFI_STATE。
+        payload = "%s|%s|%s|%d|%d|%d" % (ssid, pw, ip, tport, batch, en)
+        cmd = "wifi set " + payload
         try:
-            for c in cmds:
-                self.link.write((c + "\r\n").encode("utf-8"))
-                time.sleep(0.06)
+            self.link.write((cmd + "\r\n").encode("utf-8"))
         except Exception as e:                          # noqa: BLE001
             messagebox.showerror("下发失败", str(e), parent=self)
             return
@@ -19864,7 +19859,7 @@ class ImuDevicePanel(tk.Frame):
                                  % data[-300:].decode("utf-8", "replace"), parent=self)
             self._log("[Wi-Fi] 下发被拒：%r" % data[-300:])
             return
-        self._log("[Wi-Fi] 已下发 6 项参数到设备（立即生效并存入 NVS）")
+        self._log("[Wi-Fi] 已一次下发 6 项参数（立即生效并存入 NVS）")
         self._query_wifi()          # 以设备回读为准
 
     # ---------------- 配置读写 ----------------
