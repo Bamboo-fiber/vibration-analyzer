@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>波形分析器 · 使用说明 v2.3.4</title>
+<title>波形分析器 · 使用说明 v2.3.5</title>
 <style>
   :root{
     --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
@@ -152,7 +152,7 @@
 
 <nav>
   <div class="brand">波形分析器</div>
-  <div class="ver">使用说明 · v2.3.4</div>
+  <div class="ver">使用说明 · v2.3.5</div>
   <a href="#s1">一、这个软件是干什么的</a>
   <a href="#s2">二、主界面总览</a>
   <a href="#s2b" class="sub">标签页一览</a>
@@ -174,7 +174,7 @@
 <header class="doc">
   <h1>波形分析器 · 使用说明</h1>
   <div class="meta">
-    <span><b>适用版本</b> v2.3.4</span>
+    <span><b>适用版本</b> v2.3.5</span>
     <span><b>更新日期</b> 2026-12-11</span>
     <span><b>作者</b> 周晓伟</span>
   </div>
@@ -189,6 +189,10 @@
 <div class="box tip">
   <span class="t">启动方式</span>
   <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
+</div>
+<div class="box warn">
+  <span class="t">v2.3.5 的主要变化</span>
+  <p><b>修复切页弹 PowerShell 窗口、USB 采集变卡。</b>v2.3.4 的「用本机 IP」改为调用 PowerShell 读取网卡名，但没隐藏控制台、也没缓存——每次切到「设备配置」页都会同步启一个 PowerShell 进程（约 0.3~1 秒），既闪黑窗，又阻塞界面线程让波形卡顿。现在子进程全部隐藏窗口、本机 IP 缓存 60 秒（点「用本机 IP」时强制刷新），USB/Wi-Fi 采集恢复流畅。固件版本提示也改为按兼容下限判断，上位机单独升补丁版不再误报「建议烧写」。<b>此版只改上位机，固件不用重烧。</b></p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.4 的主要变化</span>
@@ -566,6 +570,9 @@ usbipd detach --busid 1-4</code></pre>
 
 <h2 id="s9"><span class="num">九</span>版本更新记录</h2>
 
+<h3>v2.3.5 — 2026-12-13</h3>
+<p>修复切到设备配置页弹出 PowerShell 控制台窗口、以及由此引起的 USB/Wi-Fi 采集卡顿（PATCH，仅上位机改动，固件无需重烧）。子进程统一加隐藏窗口标志；本机 IP 结果缓存 60 秒，点「用本机 IP」强制刷新；固件版本提示改为按最低兼容版本 2.3.3 判断。</p>
+
 <h3>v2.3.4 — 2026-12-12</h3>
 <p>修复「用本机 IP」误选虚拟网卡导致 Wi-Fi UDP 0 帧的问题（PATCH，固件版本宏同步到 2.3.4，需重新烧写）。</p>
 <ul>
@@ -698,7 +705,7 @@ usbipd detach --busid 1-4</code></pre>
 <p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
 
 <footer>
-  波形分析器 v2.3.4 · 使用说明 · 周晓伟 · 2026-12-12
+  波形分析器 v2.3.5 · 使用说明 · 周晓伟 · 2026-12-13
 </footer>
 
 </main>

@@ -147,7 +147,10 @@ BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
 #   MAJOR  大功能 / 不兼容改动（文件格式、界面大改）→ +1，后两位置 0
 #   MINOR  新增小功能（多一个开关、多一列、多一张图）→ +1，补丁位置 0
 #   PATCH  只修 bug、不改行为 → +1
-APP_VERSION = "2.3.4"
+APP_VERSION = "2.3.5"
+# 固件兼容下限：低于这个版本才提示烧写。上位机单独升补丁版时，已烧的固件
+# 不必跟着重烧，版本不一致不应误报（v2.3.5 起改为按兼容下限判断）。
+MIN_FW_VERSION = "2.3.3"
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
 # IMU 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
@@ -18510,13 +18513,28 @@ def imu_list_ports():
     return sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
 
 
-def imu_local_ipv4():
+# 子进程一律不弹控制台窗口（Windows）。v2.3.4 漏了这个标志，导致每切一次
+# 设备配置页就闪一个 PowerShell 窗口，还会同步阻塞 UI 线程让波形卡顿。
+_NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+# 本机 IP 缓存：切页会调 imu_local_ipv4()，不能每次都同步启一个 PowerShell
+# （进程启动约 0.3~1s，卡 UI）。IP 很少变，缓存 60 秒；点「用本机 IP」时
+# 走 force=True 强制刷新，保证拿到刚切换网络后的地址。
+_IPV4_CACHE = {"ts": 0.0, "ips": []}
+
+
+def imu_local_ipv4(force=False):
     """本机 IPv4 候选（真实物理网卡优先）。
 
     VMware / WSL / Docker / 蓝牙 / APIPA 这些虚拟网卡的地址不能当目标主机 IP——
     它们排到前面时，板子的 UDP 会发到一个没人监听的地址，表现就是"0 帧"。
     Windows 上用 PowerShell 拿「网卡名 → IP」按名字过滤；其它平台退回 socket。
+    结果缓存 60 秒且 PowerShell 窗口不显示；force=True 跳过缓存。
     """
+    _now = time.monotonic()
+    if not force and _IPV4_CACHE["ips"] and _now - _IPV4_CACHE["ts"] < 60.0:
+        return list(_IPV4_CACHE["ips"])
+
     virt_marks = ("vmware", "virtual", "vethernet", "wsl", "docker",
                   "hyper-v", "loopback", "bluetooth", "蓝牙", "tunnel",
                   "vpn", "tap", "虚拟")
@@ -18548,7 +18566,8 @@ def imu_local_ipv4():
             out = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps],
                 capture_output=True, text=True, timeout=6,
-                encoding="utf-8", errors="replace")
+                encoding="utf-8", errors="replace",
+                creationflags=_NO_CONSOLE)
             for line in out.stdout.splitlines():
                 if "|" in line:
                     ip, _, name = line.partition("|")
@@ -18580,7 +18599,9 @@ def imu_local_ipv4():
             and not is_virtual(name)]
 
     real.sort(key=lambda p: (rank_name(p[1], p[0]), p[0]))
-    return [ip for ip, _ in real]
+    _IPV4_CACHE["ips"] = [ip for ip, _ in real]
+    _IPV4_CACHE["ts"] = time.monotonic()
+    return list(_IPV4_CACHE["ips"])
 
 
 def imu_to_posix(p):
@@ -18716,7 +18737,7 @@ def imu_usbipd_busid():
     try:
         out = subprocess.run(["usbipd", "list"], capture_output=True,
                              text=True, encoding="utf-8", errors="replace",
-                             timeout=15).stdout
+                             timeout=15, creationflags=_NO_CONSOLE).stdout
     except Exception:                                   # noqa: BLE001
         return None
     for line in out.splitlines():
@@ -18742,7 +18763,8 @@ def imu_usbipd(state, busid, log=None):
     cmd += ["--busid", busid]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=90)
+                           encoding="utf-8", errors="replace", timeout=90,
+                           creationflags=_NO_CONSOLE)
         if r.returncode != 0 and log:
             msg = ((r.stderr or r.stdout) or "").strip().splitlines()
             log("[usbipd] %s 失败：%s"
@@ -19754,13 +19776,21 @@ class ImuDevicePanel(tk.Frame):
                 foreground="#b3261e")
             return
         fw, build = ver
-        self.lbl_fw.configure(text="设备固件 v%s（构建 %s）" % (fw, build))
-        if fw != APP_VERSION:
+
+        def vt(s):
+            try:
+                return tuple(int(x) for x in str(s).split("."))
+            except ValueError:
+                return (0,)
+
+        if vt(fw) < vt(MIN_FW_VERSION):
             self.lbl_fw.configure(
-                text="设备固件 v%s（构建 %s）≠ 上位机 v%s，建议烧写"
-                     % (fw, build, APP_VERSION), foreground="#b3261e")
+                text="设备固件 v%s（构建 %s）过旧，低于兼容版本 v%s，建议烧写"
+                     % (fw, build, MIN_FW_VERSION), foreground="#b3261e")
         else:
-            self.lbl_fw.configure(foreground="#1a6b2f")
+            self.lbl_fw.configure(
+                text="设备固件 v%s（构建 %s）✓ 兼容（上位机 v%s）"
+                     % (fw, build, APP_VERSION), foreground="#1a6b2f")
         self._log("[在线] 设备固件 v%s 构建 %s" % (fw, build))
 
     def _query_cfg(self):
@@ -20017,7 +20047,7 @@ class ImuDevicePanel(tk.Frame):
             messagebox.showerror("打开目录", str(e), parent=self)
 
     def _fill_local_ip(self):
-        ips = imu_local_ipv4()
+        ips = imu_local_ipv4(force=True)   # 用户主动点「用本机 IP」，取最新值
         if not ips:
             messagebox.showinfo("本机 IP", "没取到本机 IPv4，请手动填写", parent=self)
             return
