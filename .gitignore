@@ -13,9 +13,11 @@ dist/
 # 备份与临时文件
 *.bak
 *.bak_*
-_*.py
-_*.json
-_*.txt
+# 下划线开头的是我临时脚本，只忽略根目录那几个（否则会连带忽略 __init__.py）
+/_*.py
+/_*.json
+/_*.txt
+!/__init__.py
 
 # 编辑器 / IDE
 .vscode/
