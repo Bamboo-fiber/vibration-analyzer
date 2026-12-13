@@ -1,0 +1,170 @@
+# -*- coding: utf-8 -*-
+"""冒烟测试：导入 → 造日志 → 开窗口 → 逐页签切换并出图 → 算法抽查。
+
+    python tests/smoke.py
+
+退出码 0 = 全过；非 0 = 有失败项（细节打印在上面）。
+必须在仓库根目录运行（脚本会自己把根目录加进 sys.path）。
+"""
+import gc
+import os
+import sys
+import tempfile
+import time
+import tkinter as tk
+import traceback
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import numpy as np                                    # noqa: E402
+
+FAILS = []
+
+
+def check(name, fn, *args, **kw):
+    try:
+        val = fn(*args, **kw)
+        print("  OK   %-28s %s" % (name, val if val is not None else ""))
+        return val
+    except Exception:                                  # noqa: BLE001
+        FAILS.append(name)
+        print("  FAIL %s" % name)
+        traceback.print_exc()
+        return None
+
+
+def make_probe_log(path, blocks=3, n_strain=64, n_imu=200):
+    """造一份 probe 格式日志（最常用的一种：应变片 + IMU 六轴）。"""
+    rng = np.random.default_rng(20261213)
+    out = []
+    for b in range(blocks):
+        t = np.arange(n_strain) / 1000.0
+        base = 2100 + rng.standard_normal(n_strain) * 12
+        base[-2:] += 1400                                  # 末端抬起台阶
+        ti = np.arange(n_imu) / 416.0
+        ax = rng.standard_normal(n_imu) * 40
+        ay = rng.standard_normal(n_imu) * 40
+        az = rng.standard_normal(n_imu) * 40
+        az[-3:] += 900                                     # 撞击峰
+        gx = rng.standard_normal(n_imu) * 3
+        gy = rng.standard_normal(n_imu) * 3
+        gz = rng.standard_normal(n_imu) * 3
+        out.append("=== probe at X=%0.3f, Y=145.000 run=%d/%d ===" %
+                   (5.0 + b * 35, b + 1, blocks))
+        out.append("#" * 18)
+        out.append("cs1237_time: [%s]" % ",".join("%.6f" % v for v in t))
+        out.append("cs1237: [%s]" % ",".join("%d" % v for v in base))
+        out.append("imu_time: [%s]" % ",".join("%.6f" % v for v in ti))
+        out.append("accel_x: [%s]" % ",".join("%d" % v for v in ax))
+        out.append("accel_y: [%s]" % ",".join("%d" % v for v in ay))
+        out.append("accel_z: [%s]" % ",".join("%d" % v for v in az))
+        out.append("gyro_x: [%s]" % ",".join("%d" % v for v in gx))
+        out.append("gyro_y: [%s]" % ",".join("%d" % v for v in gy))
+        out.append("gyro_z: [%s]" % ",".join("%d" % v for v in gz))
+        out.append("imu_samples_logged: %d" % n_imu)
+        out.append("#" * 18)
+        out.append("")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out))
+    return path
+
+
+def count_widgets(w):
+    n = 1
+    for c in w.winfo_children():
+        n += count_widgets(c)
+    return n
+
+
+def main():
+    print("[1] 导入上位机模块")
+    from klippy import app as app_mod
+    from klippy import klippy as entry
+    from klippy.config import APP_VERSION
+    from klippy.dsp.filters import filter_chain
+    from klippy.dsp.metrics import energy_envelope
+    from klippy.dsp.strain import strain_gate
+    from klippy.data.loader import load_log
+    check("入口 main 可调用", lambda: callable(entry.main) and "main")
+    check("主窗口类", lambda: app_mod.AnalyzerWindow.__name__)
+    check("版本号", lambda: APP_VERSION)
+
+    print("[2] 日志解析")
+    tmp = tempfile.mkdtemp(prefix="va_smoke_")
+    log_path = make_probe_log(os.path.join(tmp, "smoke.log"))
+    log = check("load_log", load_log, log_path)
+    check("块数 = 3", lambda: len(log.blocks) == 3 and "%d 块" % len(log.blocks))
+
+    print("[3] 算法抽查")
+    x = np.cumsum(np.random.default_rng(1).standard_normal(4000)) * 0.1
+    out = check("energy_envelope", energy_envelope, x, fs=416.0, smooth=25.0)
+    check("返回 (波形, 包络, 是否滤波)", lambda: len(out) == 3 and "3 元组")
+    check("包络长度 = 点数-smooth",
+          lambda: len(out[1]) == len(x) - 25 and "%d" % len(out[1]))
+    chain = check("filter_chain", filter_chain,
+                  "notch(cancel(notch(x,125,20.8),62.5),250,41.7)")
+    check("轴名 x", lambda: chain[0] == "x" and "x")
+    check("三步链", lambda: [o[0] for o in chain[1]] ==
+          ["notch", "cancel", "notch"] and 3)
+    proc = check("按链滤波", energy_envelope, x, fs=416.0, smooth=25.0,
+                 chain=chain[1])
+    check("滤波后长度不变", lambda: len(proc[0]) == len(x) and "ok")
+    sg = check("应变判据", strain_gate,
+               np.concatenate([np.full(62, 2100.0), [2101.0, 3500.0]]))
+    check("识别出台阶", lambda: bool(sg["ok"]) and "ok")
+
+    print("[4] 开窗口并逐页签出图")
+    root = tk.Tk()
+    root.withdraw()
+    win = check("AnalyzerWindow", app_mod.AnalyzerWindow, root, log_path)
+    if win is None:
+        print("\n窗口没起来，后续跳过")
+        return 1
+
+    errors = []
+    root.report_callback_exception = lambda *a: errors.append(a)
+    nb = win.nb
+    tabs = [nb.tab(t, "text").strip() for t in nb.tabs()]
+    counts = []
+    for i, name in enumerate(tabs):
+        t0 = time.time()
+        nb.select(i)
+        root.update()
+        root.update_idletasks()
+        n = count_widgets(win)
+        counts.append((name, n, time.time() - t0))
+        print("  %-6s 控件 %4d  %.2fs" % (name, n, time.time() - t0))
+
+    print("[5] 汇总")
+    figs = [o for o in gc.get_objects()
+            if o.__class__.__name__ == "Figure"]
+    axes = sum(len(f.axes) for f in figs)
+    lines = sum(len(ax.lines) for f in figs for ax in f.axes)
+    print("  页签 %d 个，Figure %d 个，Axes %d 个，曲线 %d 条" %
+          (len(tabs), len(figs), axes, lines))
+    if errors:
+        FAILS.append("回调异常")
+        print("  FAIL 回调异常 %d 次" % len(errors))
+        for e in errors[:3]:
+            traceback.print_exception(*e)
+    if len(tabs) != 11:
+        FAILS.append("页签数")
+        print("  FAIL 页签数应为 11，实际 %d" % len(tabs))
+    if figs == 0:
+        FAILS.append("出图")
+        print("  FAIL 一张图都没画出来")
+
+    win.destroy()
+    root.destroy()
+
+    print()
+    if FAILS:
+        print("失败 %d 项：%s" % (len(FAILS), "、".join(FAILS)))
+        return 1
+    print("全部通过")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
