@@ -1,0 +1,154 @@
+# -*- coding: utf-8 -*-
+"""本机网络：串口枚举、本机 IPv4 挑选（过滤虚拟网卡）、路径转换。
+
+拆分自原 grid_viewer.py，函数体未改动；改算法只改这里。
+"""
+
+import glob
+import os
+import re
+import socket
+import subprocess
+import time
+
+
+__all__ = ["_NO_CONSOLE", "_IPV4_CACHE", "imu_list_ports", "imu_local_ipv4", "imu_to_posix"]
+
+
+def imu_list_ports():
+    """可用串口列表（pyserial 优先，没有就读注册表 / /dev）。"""
+    try:
+        import serial.tools.list_ports as lp
+        return [p.device for p in lp.comports()]
+    except Exception:                                   # noqa: BLE001
+        pass
+    if os.name == "nt":
+        import winreg
+        out = []
+        try:
+            key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                                 r"HARDWARE\DEVICEMAP\SERIALCOMM")
+            i = 0
+            while True:
+                try:
+                    _n, val, _t = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                out.append(str(val))
+                i += 1
+        except OSError:
+            pass
+        return sorted(set(out))
+    return sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
+
+
+
+
+# 子进程一律不弹控制台窗口（Windows）。v2.3.4 漏了这个标志，导致每切一次
+# 设备配置页就闪一个 PowerShell 窗口，还会同步阻塞 UI 线程让波形卡顿。
+_NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+
+
+
+# 本机 IP 缓存：切页会调 imu_local_ipv4()，不能每次都同步启一个 PowerShell
+# （进程启动约 0.3~1s，卡 UI）。IP 很少变，缓存 60 秒；点「用本机 IP」时
+# 走 force=True 强制刷新，保证拿到刚切换网络后的地址。
+_IPV4_CACHE = {"ts": 0.0, "ips": []}
+
+
+
+
+def imu_local_ipv4(force=False):
+    """本机 IPv4 候选（真实物理网卡优先）。
+
+    VMware / WSL / Docker / 蓝牙 / APIPA 这些虚拟网卡的地址不能当目标主机 IP——
+    它们排到前面时，板子的 UDP 会发到一个没人监听的地址，表现就是"0 帧"。
+    Windows 上用 PowerShell 拿「网卡名 → IP」按名字过滤；其它平台退回 socket。
+    结果缓存 60 秒且 PowerShell 窗口不显示；force=True 跳过缓存。
+    """
+    _now = time.monotonic()
+    if not force and _IPV4_CACHE["ips"] and _now - _IPV4_CACHE["ts"] < 60.0:
+        return list(_IPV4_CACHE["ips"])
+
+    virt_marks = ("vmware", "virtual", "vethernet", "wsl", "docker",
+                  "hyper-v", "loopback", "bluetooth", "蓝牙", "tunnel",
+                  "vpn", "tap", "虚拟")
+
+    def is_virtual(name):
+        low = (name or "").lower()
+        return any(m in low for m in virt_marks)
+
+    def rank_name(name, ip):
+        low = (name or "").lower()
+        # 真实无线网卡排第一（板子连 Wi-Fi 时和它在同一网段）
+        if ("wlan" in low or "wi-fi" in low or "无线" in name
+                or "wireless" in low):
+            return 0
+        if "ethernet" in low or "以太" in name or "本地连接" in name:
+            return 1
+        return 2
+
+    pairs = []          # [(ip, iface_name)]
+    if os.name == "nt":
+        try:
+            import subprocess
+            ps = (
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "Get-NetIPAddress -AddressFamily IPv4 | "
+                "Where-Object { $_.IPAddress -ne '127.0.0.1' } | "
+                "ForEach-Object { \"$($_.IPAddress)|$($_.InterfaceAlias)\" }"
+            )
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True, text=True, timeout=6,
+                encoding="utf-8", errors="replace",
+                creationflags=_NO_CONSOLE)
+            for line in out.stdout.splitlines():
+                if "|" in line:
+                    ip, _, name = line.partition("|")
+                    pairs.append((ip.strip(), name.strip()))
+        except Exception:                               # noqa: BLE001
+            pass
+
+    if not pairs:
+        # 兜底：socket 方式拿地址，但没有网卡名，只能靠地址段粗筛
+        ips = set()
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ips.add(s.getsockname()[0])
+            s.close()
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ips.add(info[4][0])
+        except OSError:
+            pass
+        pairs = [(ip, "") for ip in ips]
+
+    # 过滤：回环、APIPA、虚拟网卡
+    real = [(ip, name) for ip, name in pairs
+            if not ip.startswith("127.")
+            and not ip.startswith("169.254.")
+            and not is_virtual(name)]
+
+    real.sort(key=lambda p: (rank_name(p[1], p[0]), p[0]))
+    _IPV4_CACHE["ips"] = [ip for ip, _ in real]
+    _IPV4_CACHE["ts"] = time.monotonic()
+    return list(_IPV4_CACHE["ips"])
+
+
+
+
+def imu_to_posix(p):
+    """Windows 侧路径 → WSL 里的路径（构建命令要用）。"""
+    p = p.replace("\\", "/")
+    low = p.lower()
+    if low.startswith("//wsl.localhost/") or low.startswith("//wsl$/"):
+        parts = p.split("/", 4)
+        return "/" + parts[4] if len(parts) > 4 else p
+    m = re.match(r"^([A-Za-z]):/(.*)$", p)
+    if m:
+        return "/mnt/%s/%s" % (m.group(1).lower(), m.group(2))
+    return p

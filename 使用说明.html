@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>波形分析器 · 使用说明 v2.3.5</title>
+<title>波形分析器 · 使用说明 v2.3.6</title>
 <style>
   :root{
     --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
@@ -152,7 +152,7 @@
 
 <nav>
   <div class="brand">波形分析器</div>
-  <div class="ver">使用说明 · v2.3.5</div>
+  <div class="ver">使用说明 · v2.3.6</div>
   <a href="#s1">一、这个软件是干什么的</a>
   <a href="#s2">二、主界面总览</a>
   <a href="#s2b" class="sub">标签页一览</a>
@@ -174,7 +174,7 @@
 <header class="doc">
   <h1>波形分析器 · 使用说明</h1>
   <div class="meta">
-    <span><b>适用版本</b> v2.3.5</span>
+    <span><b>适用版本</b> v2.3.6</span>
     <span><b>更新日期</b> 2026-12-11</span>
     <span><b>作者</b> 周晓伟</span>
   </div>
@@ -189,6 +189,10 @@
 <div class="box tip">
   <span class="t">启动方式</span>
   <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
+</div>
+<div class="box warn">
+  <span class="t">v2.3.6 的主要变化</span>
+  <p><b>代码拆成包，功能一点没变。</b>原来单个 2 万行的 <code>grid_viewer.py</code> 按界面页拆成了 <code>waveanalyzer/</code> 包：<code>dsp/</code> 放算法（滤波、频谱、指标、网床、拐点）、<code>data/</code> 放日志解析、<code>imu/</code> 放协议与串口/UDP 数据源、<code>pages/</code> 每个页签一个文件、<code>ui/</code> 放窗口框架与通用控件。以后改哪一页就只开那一个文件。<b>界面、数值、导出结果与 2.3.5 完全一致，固件不用重烧。</b></p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.5 的主要变化</span>
@@ -558,7 +562,8 @@ usbipd detach --busid 1-4</code></pre>
 <table>
 <thead><tr><th style="width:280px">文件</th><th>用途</th></tr></thead>
 <tbody>
-<tr><td><code>grid_viewer.py</code></td><td>主程序源码（含 IMU 实时采集与设备配置）</td></tr>
+<tr><td><code>grid_viewer.py</code></td><td>程序入口（薄兼容层，约 390 行）</td></tr>
+<tr><td><code>waveanalyzer/</code></td><td>主体代码包：<code>dsp/</code> 算法 · <code>data/</code> 日志解析 · <code>imu/</code> 协议与数据源 · <code>pages/</code> 每页签一个文件 · <code>ui/</code> 窗口框架与通用控件</td></tr>
 <tr><td><code>deepseek_python_20260921_909b14.py</code></td><td>启动入口（被 PyInstaller 打包的那一层）</td></tr>
 <tr><td><code>CHANGELOG.md</code></td><td>版本记录与改动明细</td></tr>
 <tr><td><code>波形分析器.ico</code></td><td>程序图标</td></tr>
@@ -569,6 +574,18 @@ usbipd detach --busid 1-4</code></pre>
 </div>
 
 <h2 id="s9"><span class="num">九</span>版本更新记录</h2>
+
+<h3>v2.3.6 — 2026-12-13</h3>
+<p>代码结构重构（PATCH，纯搬家，仅上位机改动，固件无需重烧）。</p>
+<ul>
+  <li><code>grid_viewer.py</code> 从 20,208 行降到约 390 行，只保留入口与 <code>GridViwerWindow</code> 多继承声明。</li>
+  <li><code>waveanalyzer/dsp/</code> 11 个文件：基础处理、滤波、小波、频谱、工频抵消、应变判据、指标、网床拟合、拐点、探针特征、偏移。</li>
+  <li><code>waveanalyzer/data/</code> 3 个文件：解析原语、日志模型、加载与批量。</li>
+  <li><code>waveanalyzer/imu/</code> 4 个文件：协议解析、本机网络、串口/UDP 数据源、设备参数。</li>
+  <li><code>waveanalyzer/pages/</code> 14 个文件：每个页签一个；波形 / 数据表 / 统计按 Mixin 拆开。</li>
+  <li><code>waveanalyzer/ui/</code> 6 个文件：通用控件、格式化、界面文案、matplotlib 延迟导入、测点下拉、窗口框架。</li>
+  <li>验证：三种日志的解析结果、21 个算法函数的输出与拆分前逐位一致；11 个页签逐页渲染的 107 项界面元素完全一致。</li>
+</ul>
 
 <h3>v2.3.5 — 2026-12-13</h3>
 <p>修复切到设备配置页弹出 PowerShell 控制台窗口、以及由此引起的 USB/Wi-Fi 采集卡顿（PATCH，仅上位机改动，固件无需重烧）。子进程统一加隐藏窗口标志；本机 IP 结果缓存 60 秒，点「用本机 IP」强制刷新；固件版本提示改为按最低兼容版本 2.3.3 判断。</p>
@@ -705,7 +722,7 @@ usbipd detach --busid 1-4</code></pre>
 <p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
 
 <footer>
-  波形分析器 v2.3.5 · 使用说明 · 周晓伟 · 2026-12-13
+  波形分析器 v2.3.6 · 使用说明 · 周晓伟 · 2026-12-13
 </footer>
 
 </main>
