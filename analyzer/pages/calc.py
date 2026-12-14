@@ -12,7 +12,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG, IMU_CHANNELS, IMU_COL0, PEAK_COUNT, PEAK_SIDE_W
+from analyzer.config import (
+    BAR_BG, IMU_CHANNELS, IMU_COL0, PEAK_COUNT, PEAK_SIDE_W, UI_FONT)
 from analyzer.dsp.basic import _ac_rms, _num, _stat_text
 from analyzer.dsp.expr import eval_expr
 from analyzer.dsp.filters import (
@@ -108,7 +109,7 @@ class CalcPanel(tk.Frame):
         self.tail_entry = ttk.Entry(tail_box, textvariable=self.tail_var, width=5)
         self.tail_entry.pack(side=tk.LEFT, padx=(4, 0))
         tk.Label(tail_box, text="点", background=BAR_BG, foreground="#333",
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(2, 0))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(2, 0))
         self.tail_entry.bind("<KeyRelease>", self._on_tail_key)
         self.tail_entry.bind("<Return>", lambda e: self.plot())
         ToolTip(self.tail_entry,
@@ -145,7 +146,7 @@ class CalcPanel(tk.Frame):
         # ---- 变量 + 快速运算（合到一个框里：少一层标题行）----
         tools = tk.LabelFrame(
             bar, background=BAR_BG, foreground="#444",
-            font=("Microsoft YaHei", 9), bd=1, relief="groove",
+            font=(UI_FONT, 9), bd=1, relief="groove",
             text=" 变量（点一下插到光标处）　·　快速运算（选中文字则只包裹选中部分，"
                  "否则作用于光标所在整行；可连点叠加；鼠标悬停看说明） ")
         tools.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 4))
@@ -178,7 +179,7 @@ class CalcPanel(tk.Frame):
         # ---- 轴噪声滤波（截止频率照右侧主峰栏填） ----
         flt = tk.LabelFrame(
             self._adv, background=BAR_BG, foreground="#444",
-            font=("Microsoft YaHei", 9), bd=1, relief="groove",
+            font=(UI_FONT, 9), bd=1, relief="groove",
             text=" 轴噪声滤波：勾中的轴各加一路滤波器；截止频率照右边「主峰」栏填，"
                  "分号可一次填多处（125;250），也可逐条「加入滤波链」叠加应用 ")
         flt.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 4))
@@ -195,7 +196,7 @@ class CalcPanel(tk.Frame):
         r2.pack(side=tk.TOP, fill=tk.X, pady=(1, 3))
 
         tk.Label(r2, text="类型：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.filt_kind_var = tk.StringVar(value="陷波")
         cbk = ttk.Combobox(r2, textvariable=self.filt_kind_var, width=6,
                            state="readonly", values=FILTER_KINDS)
@@ -208,7 +209,7 @@ class CalcPanel(tk.Frame):
                 "陷波：挖掉一个很窄的频段，专治频谱图上的单频尖峰。")
 
         tk.Label(r2, text="频率 Hz：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(8, 0))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(8, 0))
         self.freq_var = tk.StringVar(value="")
         efreq = ttk.Entry(r2, textvariable=self.freq_var, width=16)
         efreq.pack(side=tk.LEFT)
@@ -223,14 +224,14 @@ class CalcPanel(tk.Frame):
                 "最省事：点右边峰表里的主峰，自动填好。")
 
         tk.Label(r2, text="阶数：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(8, 0))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(8, 0))
         self.order_var = tk.StringVar(value="4")
         ttk.Combobox(r2, textvariable=self.order_var, width=4,
                      state="readonly",
                      values=["2", "3", "4", "6", "8"]).pack(side=tk.LEFT)
 
         tk.Label(r2, text="fs：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(8, 0))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(8, 0))
         self.fs_var = tk.StringVar(value="自动")
         efs = ttk.Entry(r2, textvariable=self.fs_var, width=7)
         efs.pack(side=tk.LEFT)
@@ -254,13 +255,13 @@ class CalcPanel(tk.Frame):
                    command=self._clear_filter).pack(side=tk.LEFT, padx=2)
         tk.Label(r2, text="写入上面输入框，可继续手工改",
                  background=BAR_BG, foreground="#777",
-                 font=("Microsoft YaHei", 8)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 8)).pack(side=tk.LEFT)
 
         # ---- 第 3 行：滤波链（同时生效的多路滤波器）----
         r3 = tk.Frame(left, background=BAR_BG)
         r3.pack(side=tk.TOP, fill=tk.X, pady=(1, 3))
         tk.Label(r3, text="滤波链：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.chain_list = tk.Listbox(r3, height=3, font=("Consolas", 9),
                                      exportselection=False, activestyle="none")
         self.chain_list.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -294,7 +295,7 @@ class CalcPanel(tk.Frame):
         wav = tk.Frame(self._adv, background=BAR_BG)
         wav.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 4))
         wl = tk.Label(wav, text="小波：", background=BAR_BG, foreground="#444",
-                      font=("Microsoft YaHei", 9, "bold"))
+                      font=(UI_FONT, 9, "bold"))
         wl.pack(side=tk.LEFT, padx=(4, 2))
         ToolTip(wl,
                 "勾「尺度图」下方多一张小波时间-频率图（scalogram）：\n"
@@ -324,7 +325,7 @@ class CalcPanel(tk.Frame):
                 "墨西哥帽（Ricker）：时间定位更准，看撞击发生在哪一点更利落。")
 
         tk.Label(wav, text="频带 Hz：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(8, 0))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(8, 0))
         self.wav_band_var = tk.StringVar(value="自动")
         ebw = ttk.Entry(wav, textvariable=self.wav_band_var, width=10)
         ebw.pack(side=tk.LEFT)
@@ -336,7 +337,7 @@ class CalcPanel(tk.Frame):
                 "想只盯 125 Hz 那条干扰，填 60,200 会看得更清楚。")
 
         tk.Label(wav, text="对象：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(8, 0))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(8, 0))
         self.wav_obj_var = tk.StringVar(value="第一条表达式")
         self.wav_obj_combo = ttk.Combobox(
             wav, textvariable=self.wav_obj_var, width=13, state="readonly",
@@ -350,7 +351,7 @@ class CalcPanel(tk.Frame):
                 "这里再选「第一条表达式」就变成去噪后的尺度图。")
 
         tk.Label(wav, text="色标：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(8, 0))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(8, 0))
         self.wav_norm_var = tk.StringVar(value=WAV_NORMS[0])
         cwn = ttk.Combobox(wav, textvariable=self.wav_norm_var, width=9,
                            state="readonly", values=WAV_NORMS)
@@ -368,9 +369,9 @@ class CalcPanel(tk.Frame):
             side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
         tk.Label(wav, text="降噪：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT)
         tk.Label(wav, text="层数", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(0, 2))
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(0, 2))
         self.wav_level_var = tk.StringVar(value="3")
         cwl = ttk.Combobox(wav, textvariable=self.wav_level_var, width=3,
                            state="readonly",
@@ -407,7 +408,7 @@ class CalcPanel(tk.Frame):
             bar, anchor="w", justify="left",
             text="每行一个表达式；变量用上方按钮插入，函数与说明把鼠标放到输入框上看",
             background=BAR_BG, foreground="#555",
-            font=("Microsoft YaHei", 9))
+            font=(UI_FONT, 9))
         hint.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 2))
 
         self.expr_text = tk.Text(bar, height=2, font=("Consolas", 11),
@@ -441,7 +442,7 @@ class CalcPanel(tk.Frame):
         self.status_var = tk.StringVar(value="")
         tk.Label(bar, textvariable=self.status_var, anchor="w",
                  background=BAR_BG, foreground="#333",
-                 font=("Microsoft YaHei", 9),
+                 font=(UI_FONT, 9),
                  padx=8).pack(side=tk.TOP, fill=tk.X, pady=(0, 4))
 
     def _toggle_adv(self):
@@ -519,7 +520,7 @@ class CalcPanel(tk.Frame):
         head = tk.Frame(side, bg="#f7f7f7")
         head.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(8, 2))
         tk.Label(head, text="主峰", bg="#f7f7f7", fg="#222",
-                 font=("Microsoft YaHei", 10, "bold")).pack(side=tk.LEFT)
+                 font=(UI_FONT, 10, "bold")).pack(side=tk.LEFT)
 
         self.peak_ch_var = tk.StringVar(value="")
         self.peak_ch_combo = ttk.Combobox(
@@ -535,7 +536,7 @@ class CalcPanel(tk.Frame):
         # 数据范围一句话：块 / 测点全部 / 选中时段
         self.peak_scope_lbl = tk.Label(
             side, text="", bg="#f7f7f7", fg="#666666", anchor="w",
-            justify="left", font=("Microsoft YaHei", 8), wraplength=PEAK_SIDE_W - 20)
+            justify="left", font=(UI_FONT, 8), wraplength=PEAK_SIDE_W - 20)
         self.peak_scope_lbl.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 0))
 
         self.sel_only_var = tk.BooleanVar(value=True)
@@ -554,7 +555,7 @@ class CalcPanel(tk.Frame):
         trim_row = tk.Frame(side, bg="#f7f7f7")
         trim_row.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(4, 0))
         tk.Label(trim_row, text="起始点", bg="#f7f7f7", fg="#444",
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.trim_var = tk.IntVar(value=0)
         sp = ttk.Spinbox(trim_row, from_=0, to=1000000, increment=50,
                          width=7, textvariable=self.trim_var)
@@ -575,7 +576,7 @@ class CalcPanel(tk.Frame):
         cut_row = tk.Frame(side, bg="#f7f7f7")
         cut_row.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 0))
         tk.Label(cut_row, text="截断点", bg="#f7f7f7", fg="#444",
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.cut_var = tk.IntVar(value=0)
         spc = ttk.Spinbox(cut_row, from_=0, to=1000000, increment=50,
                           width=7, textvariable=self.cut_var)
@@ -1041,7 +1042,7 @@ class CalcPanel(tk.Frame):
             w.destroy()
         self._filt_chans = {}
         tk.Label(row, text="通道：", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT)
         for name in self.viewer.calc_vars():
             var = tk.BooleanVar(value=old.get(name, True))
             cb = ttk.Checkbutton(row, text=name, variable=var)
@@ -1950,7 +1951,7 @@ class CalcPanel(tk.Frame):
         dlg.configure(bg="#f5f5f5")
         dlg.geometry("680x440+150+130")
 
-        F = ("Microsoft YaHei", 9)
+        F = (UI_FONT, 9)
         top = tk.Frame(dlg, bg="#f5f5f5")
         top.pack(fill=tk.X, padx=12, pady=(10, 2))
         tk.Label(top, text="通道：", bg="#f5f5f5", font=F).pack(side=tk.LEFT)
@@ -1983,7 +1984,7 @@ class CalcPanel(tk.Frame):
         tv.configure(yscrollcommand=sb.set)
 
         info = tk.Label(dlg, text="", bg="#f5f5f5", foreground="#555555",
-                        font=("Microsoft YaHei", 8), anchor="w",
+                        font=(UI_FONT, 8), anchor="w",
                         justify="left", wraplength=640)
         info.pack(fill=tk.X, padx=12, pady=(4, 2))
 

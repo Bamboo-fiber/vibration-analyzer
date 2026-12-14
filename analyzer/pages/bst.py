@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG
+from analyzer.config import BAR_BG, UI_FONT
 from analyzer.dsp.bst import (
     BST_OK_COLORS, BST_OK_RANGE, BST_OK_STD, BST_SAMPLES_PER_POINT, _BST_KV_RE,
     _BST_SEQ_RE, _BST_SKIP, _bst_fmt, _bst_xy,
@@ -61,7 +61,7 @@ class BstPanel(tk.Frame):
     # ---------------- 界面 ----------------
 
     def _build(self):
-        F = ("Microsoft YaHei", 9)
+        F = (UI_FONT, 9)
         bar = tk.Frame(self, background=BAR_BG)
         bar.pack(side=tk.TOP, fill=tk.X)
 

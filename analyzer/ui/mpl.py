@@ -27,6 +27,28 @@ _mpl_ready = False
 _mpl_lock = threading.Lock()
 
 
+def _register_cjk_fonts():
+    """matplotlib 的字体缓存经常扫不到 Noto 的 .ttc，图上中文就会掉成方块。
+
+    名字已经在缓存里就什么都不做。否则把系统里的思源黑体注册进去。
+    Windows 上微软雅黑本来就在缓存里，这里不会走到注册。
+    """
+    import os
+    from matplotlib import font_manager
+    known = {f.name for f in font_manager.fontManager.ttflist}
+    if known.intersection(("Microsoft YaHei", "SimHei", "Noto Sans CJK SC",
+                           "WenQuanYi Zen Hei")):
+        return
+    for path in (
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"):
+        if os.path.isfile(path):
+            try:
+                font_manager.fontManager.addfont(path)
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+
 def ensure_mpl():
     """按需导入 matplotlib 并配好中文字体（只执行一次）。"""
     global Figure, FigureCanvasTkAgg, NavigationToolbar2Tk, GridSpec
@@ -38,6 +60,7 @@ def ensure_mpl():
             return
         import matplotlib
         matplotlib.use("TkAgg")
+        _register_cjk_fonts()
         # Windows fonts first, then the Linux CJK families installed by
         # `apt install fonts-noto-cjk`; matplotlib takes the first one that
         # actually exists, so one list works on both platforms.

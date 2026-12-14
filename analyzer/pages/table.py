@@ -8,7 +8,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from analyzer.config import IMU_CHANNELS, IMU_COL0, IMU_LOG_CAP, IMU_TITLES
+from analyzer.config import IMU_CHANNELS, IMU_COL0, IMU_LOG_CAP, IMU_TITLES, UI_FONT
 
 
 class TablePageMixin:
@@ -23,7 +23,7 @@ class TablePageMixin:
         # --- 左：IMU ---
         self.imu_wrap = tk.Frame(body, bg="#f5f5f5")
         tk.Label(self.imu_wrap, text="IMU 六轴明细", bg="#f5f5f5",
-                 font=("Microsoft YaHei", 9, "bold"),
+                 font=(UI_FONT, 9, "bold"),
                  anchor="w").pack(side=tk.TOP, fill=tk.X, pady=(0, 2))
         box = tk.Frame(self.imu_wrap, bg="#f5f5f5")
         box.pack(fill=tk.BOTH, expand=True)
@@ -48,7 +48,7 @@ class TablePageMixin:
         self.strain_wrap = tk.Frame(body, bg="#f5f5f5")
         self._strain_title_lbl = tk.Label(
             self.strain_wrap, text="应变片明细", bg="#f5f5f5",
-            font=("Microsoft YaHei", 9, "bold"), anchor="w")
+            font=(UI_FONT, 9, "bold"), anchor="w")
         self._strain_title_lbl.pack(side=tk.TOP, fill=tk.X, pady=(0, 2))
         box2 = tk.Frame(self.strain_wrap, bg="#f5f5f5")
         box2.pack(fill=tk.BOTH, expand=True)

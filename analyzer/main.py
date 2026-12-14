@@ -26,7 +26,7 @@ if __package__ in (None, ""):
 import tkinter as tk
 
 from analyzer.app import AnalyzerWindow
-from analyzer.ui.kit import enable_dpi_awareness
+from analyzer.ui.kit import apply_ui_fonts, enable_dpi_awareness
 from analyzer.ui.mpl import prewarm_mpl
 
 
@@ -51,6 +51,7 @@ def main(argv=None):
     prewarm_mpl()                      # 先把 matplotlib 拉起来，首绘图不卡
 
     root = tk.Tk()
+    apply_ui_fonts()
     root.withdraw()
     win = AnalyzerWindow(root, files[0] if len(files) == 1 else None)
     win.protocol("WM_DELETE_WINDOW", lambda: (win.destroy(), root.destroy()))

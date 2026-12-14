@@ -11,7 +11,7 @@ from tkinter import ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG, IMU_CHANNELS
+from analyzer.config import BAR_BG, IMU_CHANNELS, UI_FONT
 from analyzer.dsp.probe import scan_az_tails, tail_features
 from analyzer.ui.kit import ToolTip
 
@@ -65,7 +65,7 @@ class FilterPanel(tk.Frame):
     # ---------------- 界面 ----------------
 
     def _build(self):
-        F = ("Microsoft YaHei", 9)
+        F = (UI_FONT, 9)
         bar = tk.Frame(self, background=BAR_BG)
         bar.pack(side=tk.TOP, fill=tk.X)
 
@@ -300,14 +300,14 @@ class FilterPanel(tk.Frame):
         head = tk.Frame(parent, bg="#fafafa")
         head.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(6, 3))
         tk.Label(head, text="逐块结果", bg="#fafafa", fg="#333333",
-                 font=("Microsoft YaHei", 9, "bold")).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9, "bold")).pack(side=tk.LEFT)
         # 状态挂在这行：第二行在 1000px 窗口里已经排满，放不下
         self._status_lbl = tk.Label(head, textvariable=self.status_var,
                                     bg="#fafafa", fg="#666666",
-                                    font=("Microsoft YaHei", 8))
+                                    font=(UI_FONT, 8))
         self._status_lbl.pack(side=tk.LEFT, padx=(10, 4))
         self._cnt_lbl = tk.Label(head, text="", bg="#fafafa", fg="#777777",
-                                 font=("Microsoft YaHei", 8))
+                                 font=(UI_FONT, 8))
         self._cnt_lbl.pack(side=tk.RIGHT)
         ToolTip(self._cnt_lbl,
                 "通过率 · 当前列表行数 / 有效块数。\n"

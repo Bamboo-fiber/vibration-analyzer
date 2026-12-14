@@ -15,7 +15,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import APP_TITLE, BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES
+from analyzer.config import (
+    APP_TITLE, BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES, UI_FONT)
 from analyzer.data.loader import FolderLog, load_log, scan_log_folder
 from analyzer.pages.bst import BstPanel
 from analyzer.pages.calc import CalcPanel
@@ -152,7 +153,7 @@ class ShellMixin:
         self.file_var = tk.StringVar(value="未打开文件")
         self.file_label = tk.Label(
             row1, textvariable=self.file_var, background=BAR_BG,
-            foreground="#666666", font=("Microsoft YaHei", 9), anchor="w")
+            foreground="#666666", font=(UI_FONT, 9), anchor="w")
         self.file_label.pack(side=tk.LEFT, padx=(12, 0))
 
         # ================= 第 2 行：测点 / 采样 / 调平 / 翻页 =================
@@ -160,14 +161,14 @@ class ShellMixin:
         row2.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6))
 
         ttk.Label(row2, text="测点：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.point_menu = PointDrop(row2, on_pick=self._on_point_selected,
                                     on_exclude=self._on_point_exclude)
         self.point_menu.pack(side=tk.LEFT, padx=(0, 4))
 
         self._sep(row2)
         ttk.Label(row2, text="采样：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         ttk.Button(row2, text="◀", command=self.prev_block,
                    width=3, style="GV.TButton").pack(side=tk.LEFT, padx=2)
         self.sample_var = tk.StringVar(value="1")
@@ -182,7 +183,7 @@ class ShellMixin:
         # 调平次数：只有带 run 参数的 probe 文件才有（网格/采集记录是单点重复测试）
         self._sep(row2)
         ttk.Label(row2, text="调平：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.run_var = tk.StringVar(value="第 1 次")
         self.run_combo = ttk.Combobox(row2, textvariable=self.run_var,
                                       width=12, state="disabled")
@@ -200,7 +201,7 @@ class ShellMixin:
         self.pos_var = tk.StringVar(value="")
         self.pos_label = tk.Label(row2, textvariable=self.pos_var,
                                   background=BAR_BG, foreground="#888888",
-                                  font=("Microsoft YaHei", 9))
+                                  font=(UI_FONT, 9))
         self.pos_label.pack(side=tk.RIGHT, padx=(8, 4))
         ToolTip(self.pos_label,
                 "当前是全部数据里的第几条（跨测点连续编号），\n"
@@ -302,7 +303,7 @@ class ShellMixin:
 
         self.dir_var = tk.StringVar(value="未选择目录")
         tk.Label(side, textvariable=self.dir_var, bg="#f3f3f3", fg="#555555",
-                 font=("Microsoft YaHei", 8), anchor="w", justify="left",
+                 font=(UI_FONT, 8), anchor="w", justify="left",
                  wraplength=260).pack(fill=tk.X, padx=8, pady=(8, 4))
 
         foot = tk.Frame(side, bg="#f3f3f3")
@@ -325,7 +326,7 @@ class ShellMixin:
         box.rowconfigure(0, weight=1)
         box.columnconfigure(0, weight=1)
         style = ttk.Style()
-        style.configure("Dir.Treeview", font=("Microsoft YaHei", 9),
+        style.configure("Dir.Treeview", font=(UI_FONT, 9),
                         rowheight=22)
         self.dir_tree = ttk.Treeview(box, show="tree",
                                      selectmode="extended",   # 支持 Ctrl 多选
@@ -534,7 +535,7 @@ class ShellMixin:
         self._view_bar = bar
 
         ttk.Label(bar, text="查看：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT,
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT,
                                                     padx=(8, 0), pady=4)
         self.view_var = tk.StringVar(value=VIEW_LABEL[self.view_mode])
         self.view_combo = ttk.Combobox(bar, textvariable=self.view_var,
@@ -580,7 +581,7 @@ class ShellMixin:
                 "选好后去「频谱」页，勾上「只分析选中时段」即可。")
         self._sel_lbl = tk.Label(bar, textvariable=self.sel_var, background=BAR_BG,
                                  foreground="#8a5a00", anchor="e",
-                                 font=("Microsoft YaHei", 9))
+                                 font=(UI_FONT, 9))
         self._sel_lbl.pack(side=tk.RIGHT, padx=(16, 4))
         self._sel_update_label()
 
@@ -611,7 +612,7 @@ class ShellMixin:
         def lab(text, pad=(8, 0), fg=None):
             w = tk.Label(row, text=text, background=BAR_BG,
                          foreground=fg or "#333",
-                         font=("Microsoft YaHei", 9))
+                         font=(UI_FONT, 9))
             w.pack(side=tk.LEFT, padx=pad)
             return w
 
@@ -656,7 +657,7 @@ class ShellMixin:
 
         self._lim_hint = tk.Label(row, text="留空 = 自动", background=BAR_BG,
                                   foreground="#777777",
-                                  font=("Microsoft YaHei", 9))
+                                  font=(UI_FONT, 9))
         self._lim_hint.pack(side=tk.LEFT, padx=(10, 0))
 
 
@@ -1681,11 +1682,11 @@ class ShellMixin:
         win.transient(self)
         fit_geometry(win, 480, 460, min_w=380, min_h=320)
         tk.Label(win, text="导出选中测点的每一次采集，按时间接在一起。",
-                 font=("Microsoft YaHei", 9)).pack(anchor="w", padx=12, pady=(10, 4))
+                 font=(UI_FONT, 9)).pack(anchor="w", padx=12, pady=(10, 4))
 
         row = tk.Frame(win)
         row.pack(fill=tk.X, padx=12)
-        tk.Label(row, text="坐标点：", font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+        tk.Label(row, text="坐标点：", font=(UI_FONT, 9)).pack(side=tk.LEFT)
         labels = []
         ids = []
         for p in self.log.points:
@@ -1702,7 +1703,7 @@ class ShellMixin:
         except ValueError:
             combo.current(0)
 
-        tk.Label(win, text="通道：", font=("Microsoft YaHei", 9)).pack(
+        tk.Label(win, text="通道：", font=(UI_FONT, 9)).pack(
             anchor="w", padx=12, pady=(10, 2))
         box = tk.Frame(win)
         box.pack(fill=tk.X, padx=20)
@@ -1711,7 +1712,7 @@ class ShellMixin:
             v = tk.BooleanVar(value=True)
             cvars.append((key, v))
             tk.Checkbutton(box, text=f"{key}    {title}", variable=v,
-                           font=("Microsoft YaHei", 9), anchor="w").pack(anchor="w")
+                           font=(UI_FONT, 9), anchor="w").pack(anchor="w")
 
         def go():
             try:

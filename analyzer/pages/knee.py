@@ -13,7 +13,7 @@ from tkinter import filedialog, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG
+from analyzer.config import BAR_BG, UI_FONT
 from analyzer.dsp.expr import eval_expr
 from analyzer.dsp.knee import KNEE_DEFAULTS, knee_pipeline
 from analyzer.ui.kit import ToolTip
@@ -74,7 +74,7 @@ class KneePanel(tk.Frame):
         # ---- 参数 ----
         pbox = tk.LabelFrame(
             bar, background=BAR_BG, foreground="#444",
-            font=("Microsoft YaHei", 9), bd=1, relief="groove",
+            font=(UI_FONT, 9), bd=1, relief="groove",
             text=" 链路参数（默认值 = 固件 pres_tri_check + 主机 get_bst_time "
                  "的现值，悬停看每一项对应哪一步） ")
         pbox.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 4))
@@ -92,7 +92,7 @@ class KneePanel(tk.Frame):
 
         def _lab(txt, tip=None):
             lb = tk.Label(row2, text=txt, background=BAR_BG,
-                          font=("Microsoft YaHei", 9))
+                          font=(UI_FONT, 9))
             lb.pack(side=tk.LEFT)
             if tip:
                 ToolTip(lb, tip)
@@ -154,7 +154,7 @@ class KneePanel(tk.Frame):
         row3 = tk.Frame(pbox, background=BAR_BG)
         row3.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
         tk.Label(row3, text="数据源：「计算」页的",
-                 background=BAR_BG, font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 background=BAR_BG, font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.src_var = tk.StringVar(value="")
         self.src_cb = ttk.Combobox(row3, textvariable=self.src_var,
                                    state="readonly", width=42)
@@ -165,7 +165,7 @@ class KneePanel(tk.Frame):
                 "这里不另写表达式。想换通道/改公式就去计算页改，回来点「重算」即可。\n"
                 "下拉里列出计算页当前写着的每一条表达式。")
         tk.Label(row3, text="末尾", background=BAR_BG,
-                 font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.tail_var = tk.StringVar(value=str(KNEE_DEFAULTS["tail"]))
         e_tail = tk.Entry(row3, textvariable=self.tail_var, width=5)
         e_tail.pack(side=tk.LEFT, padx=(3, 3))
@@ -176,12 +176,12 @@ class KneePanel(tk.Frame):
                 "所以想复现实机口径就保持 64。数据不够时按实际点数算并提示。")
         tk.Label(row3, text="点（64 = 固件 PRES_BUF_LEN）", background=BAR_BG,
                  foreground="#777777",
-                 font=("Microsoft YaHei", 8)).pack(side=tk.LEFT)
+                 font=(UI_FONT, 8)).pack(side=tk.LEFT)
 
         self.status_var = tk.StringVar(value="")
         tk.Label(bar, textvariable=self.status_var, anchor="w",
                  background=BAR_BG, foreground="#333",
-                 font=("Microsoft YaHei", 9), padx=8,
+                 font=(UI_FONT, 9), padx=8,
                  justify="left").pack(side=tk.TOP, fill=tk.X, pady=(0, 4))
 
     def _build_body(self):

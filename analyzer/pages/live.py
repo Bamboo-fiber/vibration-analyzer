@@ -17,7 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG, IMU_COLORS, IMU_TITLES
+from analyzer.config import BAR_BG, IMU_COLORS, IMU_TITLES, UI_FONT
 from analyzer.imu.device import (
     IMU_ACCEL_LSB_MG, IMU_GYRO_LSB_MDPS, IMU_PROJECT_DEFAULT, ImuSdkConfig,
 )
@@ -91,7 +91,7 @@ class ImuLivePanel(tk.Frame):
         # 外观跟波形页一致：灰底工具栏 + 雅黑 9 号 + 六个独立图框 + 底部缩放栏
         def lab(parent, text, pad=(8, 0), fg="#333"):
             w = tk.Label(parent, text=text, background=BAR_BG, foreground=fg,
-                         font=("Microsoft YaHei", 9))
+                         font=(UI_FONT, 9))
             w.pack(side=tk.LEFT, padx=pad, pady=4)
             return w
 
@@ -163,7 +163,7 @@ class ImuLivePanel(tk.Frame):
         for var, pad in ((self.stat_run, (8, 16)), (self.stat_pkt, (0, 16)),
                          (self.stat_err, (0, 8))):
             w = tk.Label(bar, textvariable=var, background=BAR_BG,
-                         foreground="#444", font=("Microsoft YaHei", 9))
+                         foreground="#444", font=(UI_FONT, 9))
             w.pack(side=tk.LEFT, padx=pad, pady=(0, 4))
 
         vals = tk.Frame(self, bg=BAR_BG)

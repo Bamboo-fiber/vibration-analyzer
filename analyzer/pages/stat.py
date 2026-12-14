@@ -17,7 +17,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES
+from analyzer.config import BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES, UI_FONT
 from analyzer.dsp.basic import _ac_rms
 from analyzer.dsp.bst import _bst_xy
 from analyzer.dsp.filters import _make_filters, filter_chain
@@ -107,7 +107,7 @@ class StatPageMixin:
         self._sg_flat = SG_FLAT
         self._sg_dlg = None
 
-        F = ("Microsoft YaHei", 9)
+        F = (UI_FONT, 9)
 
         bar = tk.Frame(page, background=BAR_BG)
         bar.pack(side=tk.TOP, fill=tk.X)
@@ -257,7 +257,7 @@ class StatPageMixin:
         # 对齐方式的一句话解释，跟着下拉实时变（很多人看不出三种的区别）
         self.stat_align_hint = tk.Label(r1, text="", background=BAR_BG,
                                         foreground="#666666",
-                                        font=("Microsoft YaHei", 8))
+                                        font=(UI_FONT, 8))
         self.stat_align_hint.pack(side=tk.LEFT, padx=(6, 0))
 
         ttk.Button(r1, text="重算", width=6, style="GV.TButton",
@@ -348,7 +348,7 @@ class StatPageMixin:
                 "换轮次只重画，不重算。")
         tk.Label(r3, text="（上单次 / 下综合）",
                  background=BAR_BG, foreground="#777777",
-                 font=("Microsoft YaHei", 8)).pack(side=tk.LEFT, padx=(4, 0))
+                 font=(UI_FONT, 8)).pack(side=tk.LEFT, padx=(4, 0))
         for _e, _tip in (
             (e_rh,
              "「动态阈值」视图的噪声底：取每块开头这么多个点，\n"
@@ -433,7 +433,7 @@ class StatPageMixin:
         self.stat_sg_btn.pack(side=tk.LEFT, padx=(4, 2))
         self.stat_sg_hint = tk.Label(r2, text="", background=BAR_BG,
                                      foreground="#666666",
-                                     font=("Microsoft YaHei", 8))
+                                     font=(UI_FONT, 8))
         self.stat_sg_hint.pack(side=tk.LEFT, padx=(2, 0))
         self._stat_sg_hint_text()
         ToolTip(self.stat_sg_btn,
@@ -505,7 +505,7 @@ class StatPageMixin:
         tbar.pack(side=tk.TOP, fill=tk.X, padx=2, pady=(2, 2))
         tbar.columnconfigure(0, weight=1)
         self.stat_tbl_title = tk.Label(tbar, text="明细", bg="#f5f5f5",
-                                       font=("Microsoft YaHei", 9, "bold"),
+                                       font=(UI_FONT, 9, "bold"),
                                        anchor="w")
         self.stat_tbl_title.grid(row=0, column=0, sticky="ew")
         self.stat_pick_back = ttk.Button(
@@ -539,7 +539,7 @@ class StatPageMixin:
 
         box = tk.LabelFrame(right, text=" 当前块统计（与以前一致） ",
                             bg="#f5f5f5", fg="#444", bd=1, relief="groove",
-                            font=("Microsoft YaHei", 9))
+                            font=(UI_FONT, 9))
         box.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
         self.stat_text = tk.Text(box, height=9, font=("Consolas", 10),
                                  relief="flat", bg="#fafafa",
@@ -699,7 +699,7 @@ class StatPageMixin:
         dlg.resizable(False, False)
         dlg.configure(bg="#f5f5f5")
 
-        F = ("Microsoft YaHei", 9)
+        F = (UI_FONT, 9)
         box = tk.Frame(dlg, bg="#f5f5f5")
         box.pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
 
@@ -717,7 +717,7 @@ class StatPageMixin:
             ent = ttk.Entry(box, textvariable=var, width=10)
             ent.grid(row=r, column=1, sticky="w", padx=(6, 6))
             tk.Label(box, text=tip, bg="#f5f5f5", foreground="#666666",
-                     font=("Microsoft YaHei", 8), anchor="w").grid(
+                     font=(UI_FONT, 8), anchor="w").grid(
                 row=r, column=2, sticky="w")
             return ent
 
@@ -733,7 +733,7 @@ class StatPageMixin:
         tk.Label(box, text="前两项改完立刻生效（只重新判定，不重算指标）；"
                            "改「基线尾点」要重算，因为跳变值是按它算出来的。",
                  bg="#f5f5f5", foreground="#777777",
-                 font=("Microsoft YaHei", 8), anchor="w", justify="left",
+                 font=(UI_FONT, 8), anchor="w", justify="left",
                  wraplength=400).grid(row=5, column=0, columnspan=3,
                                       sticky="w")
 

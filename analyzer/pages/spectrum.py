@@ -12,7 +12,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES
+from analyzer.config import BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES, UI_FONT
 from analyzer.dsp.spectrum import (
     _amplitude_spectrum, _estimate_fs, _find_peaks, _peak_share, _stft, _welch_psd,
 )
@@ -82,7 +82,7 @@ class SpectrumPanel(tk.Frame):
         row.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(6, 2))
 
         ttk.Label(row, text="数据：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.scope_var = tk.StringVar(value="当前块")
         self.scope_combo = ttk.Combobox(
             row, textvariable=self.scope_var, width=11, state="readonly",
@@ -98,7 +98,7 @@ class SpectrumPanel(tk.Frame):
             side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
         ttk.Label(row, text="方法：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.method_var = tk.StringVar(value=self.METHODS[0][1])
         self.method_combo = ttk.Combobox(
             row, textvariable=self.method_var, width=20, state="readonly",
@@ -116,7 +116,7 @@ class SpectrumPanel(tk.Frame):
             side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
         ttk.Label(row, text="通道：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self._chan_box = tk.Frame(row, background=BAR_BG)
         self._chan_box.pack(side=tk.LEFT)
 
@@ -125,13 +125,13 @@ class SpectrumPanel(tk.Frame):
         row2.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 2))
 
         ttk.Label(row2, text="采样率：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.fs_var = tk.StringVar(value="1000")
         self.fs_entry = ttk.Entry(row2, textvariable=self.fs_var, width=9)
         self.fs_entry.pack(side=tk.LEFT)
         self.fs_entry.bind("<Return>", lambda e: self.plot())
         ttk.Label(row2, text="Hz", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT, padx=(2, 2))
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(2, 2))
         b_auto = ttk.Button(row2, text="自动", width=5, style="Quick.TButton",
                             command=self._on_auto_fs)
         b_auto.pack(side=tk.LEFT, padx=(0, 4))
@@ -141,7 +141,7 @@ class SpectrumPanel(tk.Frame):
             side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
         ttk.Label(row2, text="去趋势：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.detrend_var = tk.StringVar(value=self.DETRENDS[0][1])
         self.detrend_combo = ttk.Combobox(
             row2, textvariable=self.detrend_var, width=11, state="readonly",
@@ -155,7 +155,7 @@ class SpectrumPanel(tk.Frame):
                 "不去趋势：原始数据直接变换。")
 
         ttk.Label(row2, text="窗：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.win_var = tk.StringVar(value="汉宁")
         self.win_combo = ttk.Combobox(row2, textvariable=self.win_var,
                                       width=7, state="readonly",
@@ -168,7 +168,7 @@ class SpectrumPanel(tk.Frame):
                 "矩形：不外加窗，频率分辨率最高，但泄漏大。")
 
         ttk.Label(row2, text="段长：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.seg_var = tk.StringVar(value="自动")
         self.seg_combo = ttk.Combobox(row2, textvariable=self.seg_var,
                                       width=7, state="readonly",
@@ -185,7 +185,7 @@ class SpectrumPanel(tk.Frame):
         row3.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 2))
 
         ttk.Label(row3, text="标注：", background=BAR_BG,
-                  font=("Microsoft YaHei", 9)).pack(side=tk.LEFT)
+                  font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self.mark_var = tk.StringVar(value="")
         self.mark_combo = ttk.Combobox(row3, textvariable=self.mark_var,
                                        width=8, state="readonly")
@@ -229,7 +229,7 @@ class SpectrumPanel(tk.Frame):
         self.status_var = tk.StringVar(value="")
         tk.Label(row3, textvariable=self.status_var, anchor="e",
                  background=BAR_BG, foreground="#333",
-                 font=("Microsoft YaHei", 9), padx=8).pack(
+                 font=(UI_FONT, 9), padx=8).pack(
             side=tk.RIGHT, fill=tk.Y, padx=(0, 4))
 
     def _build_body(self):

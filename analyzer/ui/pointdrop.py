@@ -7,7 +7,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from analyzer.config import BAR_BG
+from analyzer.config import BAR_BG, UI_FONT
 from analyzer.ui.kit import ToolTip
 
 
@@ -92,7 +92,7 @@ class PointDrop(tk.Frame):
         pop.geometry(f"360x{ph}+{x}+{y}")
 
         tk.Label(pop, text="勾上 = 不参与计算　　点文字 = 看这个点的波形",
-                 anchor="w", font=("Microsoft YaHei", 8),
+                 anchor="w", font=(UI_FONT, 8),
                  fg="#666666").pack(fill=tk.X, padx=6, pady=(4, 0))
         body = tk.Frame(pop)
         body.pack(fill=tk.BOTH, expand=True)
@@ -131,7 +131,7 @@ class PointDrop(tk.Frame):
             var = tk.BooleanVar(value=p["point"] in self._excluded)
             fg = "#999999" if p["point"] in self._excluded else "#222222"
             lb = tk.Label(row, text=self._row_text(p), anchor="w", fg=fg,
-                          bg=row["bg"], font=("Microsoft YaHei", 9),
+                          bg=row["bg"], font=(UI_FONT, 9),
                           cursor="hand2")
             tk.Checkbutton(
                 row, variable=var, bg=row["bg"],

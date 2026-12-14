@@ -4,11 +4,12 @@ Windows 高 DPI 适配、窗口尺寸自适应、ttk 统一样式、画布尺寸
 鼠标悬停提示。不依赖业务逻辑。
 """
 
+import sys
 import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
 
-from ..config import BAR_BG
+from ..config import BAR_BG, UI_FONT
 
 _DPI_DONE = False
 
@@ -103,6 +104,25 @@ def fit_geometry(win, want_w, want_h, min_w=900, min_h=560,
     win.minsize(min(min_w, w), min(min_h, h))
 
 
+def apply_ui_fonts():
+    """Linux / WSL 上把 Tk 默认字体换成有中文的家族。
+
+    没单独写 font 的控件（页签、菜单、多数 ttk 标签）走这套命名字体。
+    Windows 自带的默认字体已经能显示中文，这里不动。
+    必须在创建根窗口之后调用。
+    """
+    if sys.platform == "win32":
+        return
+    import tkinter.font as tkfont
+    for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont",
+                 "TkCaptionFont", "TkSmallCaptionFont", "TkIconFont",
+                 "TkTooltipFont"):
+        try:
+            tkfont.nametofont(name).configure(family=UI_FONT)
+        except tk.TclError:
+            pass
+
+
 def setup_ttk_style():
     """统一 ttk 控件样式（多个窗口共用）。"""
     style = ttk.Style()
@@ -110,7 +130,14 @@ def setup_ttk_style():
         style.theme_use("vista")
     except Exception:  # noqa: BLE001
         pass
-    base = ("Microsoft YaHei", 9)
+    base = (UI_FONT, 9)
+    # Linux 主题默认字体不含中文。页签、勾选框、分组标题没单独写 font，
+    # 这里统一换成 UI_FONT。Windows 沿用系统主题字体。
+    if sys.platform != "win32":
+        for spec in ("TLabel", "TButton", "TCheckbutton", "TRadiobutton",
+                     "TLabelframe.Label", "TNotebook.Tab", "Treeview",
+                     "Treeview.Heading", "TMenubutton"):
+            style.configure(spec, font=base)
     # 与主程序 Toolbar.TButton 保持同一 padding / 字号，按钮观感统一
     style.configure("GV.TButton", padding=(10, 6), font=base)
     style.configure("Quick.TButton", padding=(4, 3), font=base)
@@ -187,7 +214,7 @@ class ToolTip:
         tk.Label(self.tip, text=self.text, justify="left",
                  background="#ffffe0", foreground="#222",
                  relief="solid", borderwidth=1,
-                 font=("Microsoft YaHei", 9),
+                 font=(UI_FONT, 9),
                  padx=8, pady=5).pack()
         # 先量出提示框多大，再夹回**窗口**里（窗口比屏幕小的时候只夹屏幕
         # 还是会飘到界面外面去）。

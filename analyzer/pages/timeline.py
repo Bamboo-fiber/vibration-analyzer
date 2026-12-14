@@ -11,7 +11,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG
+from analyzer.config import BAR_BG, UI_FONT
 from analyzer.data.loader import merge_probe_timing, parse_probe_timing
 from analyzer.data.models import ProbeLog, TimeLog
 from analyzer.ui.kit import ToolTip
@@ -81,7 +81,7 @@ class TimePanel(tk.Frame):
     # ---------------- 界面 ----------------
 
     def _build(self):
-        F = ("Microsoft YaHei", 9)
+        F = (UI_FONT, 9)
 
         bar = tk.Frame(self, background=BAR_BG)
         bar.pack(side=tk.TOP, fill=tk.X)
@@ -99,7 +99,7 @@ class TimePanel(tk.Frame):
         tk.Label(r0, text="个", background=BAR_BG,
                  font=F).pack(side=tk.LEFT, padx=(3, 0))
         tk.Label(r0, text="（0 = 全部）", background=BAR_BG,
-                 foreground="#777777", font=("Microsoft YaHei", 8)).pack(
+                 foreground="#777777", font=(UI_FONT, 8)).pack(
             side=tk.LEFT, padx=(6, 0))
         e_npt.bind("<Return>", lambda ev: self._on_npt())
         e_npt.bind("<FocusOut>", lambda ev: self._on_npt())
@@ -202,7 +202,7 @@ class TimePanel(tk.Frame):
         rp.add(bot, stretch="always", minsize=150)
 
         tk.Label(top, text="每次触发明细", bg="#f5f5f5",
-                 font=("Microsoft YaHei", 9, "bold"), anchor="w").pack(
+                 font=(UI_FONT, 9, "bold"), anchor="w").pack(
             fill=tk.X, padx=2, pady=(2, 2))
 
         box = tk.Frame(top, bg="#f5f5f5")
@@ -229,7 +229,7 @@ class TimePanel(tk.Frame):
         self.tree.bind("<<TreeviewSelect>>", self._on_row_pick)
 
         tk.Label(bot, text="按测点统计（中位 / 最大 / 最小，单位 s）",
-                 bg="#f5f5f5", font=("Microsoft YaHei", 9, "bold"),
+                 bg="#f5f5f5", font=(UI_FONT, 9, "bold"),
                  anchor="w").pack(fill=tk.X, padx=2, pady=(2, 2))
 
         box2 = tk.Frame(bot, bg="#f5f5f5")

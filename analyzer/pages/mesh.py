@@ -11,7 +11,7 @@ from tkinter import ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG
+from analyzer.config import BAR_BG, UI_FONT
 from analyzer.dsp.mesh import mesh_fit, mesh_formula_text
 from analyzer.ui.kit import ToolTip
 
@@ -48,7 +48,7 @@ class MeshPanel(tk.Frame):
     # ---------------- 界面 ----------------
 
     def _build(self):
-        F = ("Microsoft YaHei", 9)
+        F = (UI_FONT, 9)
         bar = tk.Frame(self, background=BAR_BG)
         bar.pack(side=tk.TOP, fill=tk.X)
 
@@ -108,7 +108,7 @@ class MeshPanel(tk.Frame):
                 "不是实测，混进来等于用预测值去约束拟合，只适合看整体形状。")
         self._info_lbl = tk.Label(r2, textvariable=self.info_var, anchor="w",
                                   background=BAR_BG, foreground="#333333",
-                                  font=("Microsoft YaHei", 9), justify="left")
+                                  font=(UI_FONT, 9), justify="left")
         self._info_lbl.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         r2.bind("<Configure>", self._on_bar_resize)
 
@@ -175,10 +175,10 @@ class MeshPanel(tk.Frame):
 
     def _build_table(self, parent):
         tk.Label(parent, text="25 点明细", background="#fafafa", foreground="#333333",
-                 font=("Microsoft YaHei", 9, "bold")).pack(anchor="w", padx=8,
+                 font=(UI_FONT, 9, "bold")).pack(anchor="w", padx=8,
                                                            pady=(8, 0))
         tk.Label(parent, text="★ = 该点没实测，由曲面补出", background="#fafafa",
-                 foreground="#c00000", font=("Microsoft YaHei", 8)).pack(
+                 foreground="#c00000", font=(UI_FONT, 8)).pack(
             anchor="w", padx=8, pady=(0, 2))
         holder = tk.Frame(parent, bg="#fafafa")
         holder.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=(8, 4), pady=(2, 8))

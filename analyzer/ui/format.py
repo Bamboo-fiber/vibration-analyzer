@@ -67,7 +67,7 @@ def _html_table(heads, rows, left_cols=0):
 REPORT_CSS = """
 *{box-sizing:border-box}
 body{margin:0;padding:34px 20px 70px;background:#fff;color:#1f2933;
-     font:14px/1.75 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+     font:14px/1.75 -apple-system,"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif}
 .wrap{max-width:1060px;margin:0 auto}
 h1{font-size:25px;margin:0 0 4px;letter-spacing:.3px}
 h2{font-size:18px;margin:40px 0 12px;padding-bottom:8px;

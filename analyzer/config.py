@@ -5,6 +5,7 @@
 """
 
 import re
+import sys
 
 # ---------------- 数据规模 ----------------
 BLOCK_SAMPLES = 64                      # 每个数据块内应变/IMU 的点数
@@ -22,6 +23,9 @@ MIN_FW_VERSION = "2.3.3"
 # ---------------- 外观 ----------------
 APP_TITLE = "波形分析器"
 BAR_BG = "#eaeaea"                      # 工具栏底色（统一，别处也用这个）
+# 界面中文。Windows 用微软雅黑；Linux / WSL 没有这款字体，回退到
+# 系统里的思源黑体（fonts-noto-cjk），否则中文会显示成方块。
+UI_FONT = "Microsoft YaHei" if sys.platform == "win32" else "Noto Sans CJK SC"
 
 # ---------------- IMU 通道 ----------------
 # 数据行列序：tick, t_s, ax, ay, az, gx, gy, gz  ->  ax 从第 2 列开始
