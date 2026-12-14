@@ -58,13 +58,79 @@ _IPV4_CACHE = {"ts": 0.0, "ips": []}
 
 
 
+def _is_wsl():
+    """是否跑在 WSL 里（内核串里带 microsoft）。"""
+    try:
+        with open("/proc/sys/kernel/osrelease", "r", encoding="utf-8") as f:
+            return "microsoft" in f.read().lower()
+    except OSError:
+        return False
+
+
+def _posix_iface_pairs():
+    """Linux: [(ip, iface)]，取自 `ip -4 -o addr`；拿不到就退回 socket。"""
+    pairs = []
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "scope", "global"],
+                             capture_output=True, text=True, timeout=4)
+        # 2: eth0    inet 172.23.56.195/20 brd ... scope global eth0
+        for line in out.stdout.splitlines():
+            m = re.search(r"^\s*\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)", line)
+            if m:
+                pairs.append((m.group(2), m.group(1)))
+    except Exception:                                   # noqa: BLE001
+        pass
+    if not pairs:
+        ips = set()
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ips.add(s.getsockname()[0])
+            s.close()
+        except OSError:
+            pass
+        pairs = [(ip, "") for ip in ips]
+    return pairs
+
+
+def _wsl_host_ipv4():
+    """WSL: 拿 Windows 主机的 IPv4——板子只能发到主机，再由 portproxy 转进 WSL。
+
+    WSL2 默认 NAT，局域网设备访问不到 172.x 的 WSL 地址，所以「目标主机 IP」
+    必须填 Windows 主机的地址（配合 scripts/wsl-portproxy.ps1 转发 5005）。
+    """
+    for exe in ("/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+                "powershell.exe"):
+        try:
+            ps = (
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                "Get-NetIPAddress -AddressFamily IPv4 | "
+                "Where-Object { $_.IPAddress -ne '127.0.0.1' } | "
+                "ForEach-Object { \"$($_.IPAddress)|$($_.InterfaceAlias)\" }"
+            )
+            out = subprocess.run([exe, "-NoProfile", "-Command", ps],
+                                 capture_output=True, text=True, timeout=6,
+                                 encoding="utf-8", errors="replace")
+            pairs = []
+            for line in out.stdout.splitlines():
+                if "|" in line:
+                    ip, _, name = line.partition("|")
+                    pairs.append((ip.strip(), (name.strip() + " (windows host)").strip()))
+            if pairs:
+                return pairs
+        except Exception:                               # noqa: BLE001
+            continue
+    return []
+
+
 def imu_local_ipv4(force=False):
     """本机 IPv4 候选（真实物理网卡优先）。
 
     VMware / WSL / Docker / 蓝牙 / APIPA 这些虚拟网卡的地址不能当目标主机 IP——
     它们排到前面时，板子的 UDP 会发到一个没人监听的地址，表现就是"0 帧"。
-    Windows 上用 PowerShell 拿「网卡名 → IP」按名字过滤；其它平台退回 socket。
-    结果缓存 60 秒且 PowerShell 窗口不显示；force=True 跳过缓存。
+    Windows 用 PowerShell 取「网卡名 → IP」；Linux 用 `ip -4 -o addr`；
+    在 WSL 里额外把 Windows 主机地址排在最前（板子只到得了主机）。
+    结果缓存 60 秒且不弹控制台窗口；force=True 跳过缓存。
     """
     _now = time.monotonic()
     if not force and _IPV4_CACHE["ips"] and _now - _IPV4_CACHE["ts"] < 60.0:
@@ -80,11 +146,14 @@ def imu_local_ipv4(force=False):
 
     def rank_name(name, ip):
         low = (name or "").lower()
+        # WSL 里 Windows 主机的地址排最前：板子只到得了主机，再由 portproxy 转进来
+        if "windows host" in low:
+            return -1
         # 真实无线网卡排第一（板子连 Wi-Fi 时和它在同一网段）
-        if ("wlan" in low or "wi-fi" in low or "无线" in name
+        if ("wlan" in low or "wl" == low[:2] or "wi-fi" in low or "无线" in name
                 or "wireless" in low):
             return 0
-        if "ethernet" in low or "以太" in name or "本地连接" in name:
+        if "ethernet" in low or "以太" in name or "本地连接" in name or low[:3] in ("eth", "eno", "enp"):
             return 1
         return 2
 
@@ -109,6 +178,11 @@ def imu_local_ipv4(force=False):
                     pairs.append((ip.strip(), name.strip()))
         except Exception:                               # noqa: BLE001
             pass
+    else:
+        pairs = _posix_iface_pairs()
+        if _is_wsl():
+            # NAT 模式下 172.x 的 WSL 地址外网不可达，主机地址才是板子能发的
+            pairs = _wsl_host_ipv4() + pairs
 
     if not pairs:
         # 兜底：socket 方式拿地址，但没有网卡名，只能靠地址段粗筛

@@ -38,8 +38,13 @@ def ensure_mpl():
             return
         import matplotlib
         matplotlib.use("TkAgg")
-        matplotlib.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei",
-                                                  "Arial Unicode MS"]
+        # Windows fonts first, then the Linux CJK families installed by
+        # `apt install fonts-noto-cjk`; matplotlib takes the first one that
+        # actually exists, so one list works on both platforms.
+        matplotlib.rcParams["font.sans-serif"] = [
+            "Microsoft YaHei", "SimHei",
+            "Noto Sans CJK SC", "Noto Sans CJK JP", "WenQuanYi Zen Hei",
+            "Arial Unicode MS", "DejaVu Sans"]
         matplotlib.rcParams["axes.unicode_minus"] = False
         from matplotlib.backends.backend_tkagg import (
             FigureCanvasTkAgg as _Canvas, NavigationToolbar2Tk as _Toolbar)

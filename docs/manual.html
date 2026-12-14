@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vibration Analyzer · User Manual v2.4.0</title>
+<style>
+  :root{
+    --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
+    --fg:#1f2328; --fg-soft:#5b6570; --fg-faint:#8b949e;
+    --line:#e3e6ea; --line-strong:#d0d7de;
+    --accent:#0b6bcb; --accent-soft:#eaf3fd;
+    --warn-bg:#fff8e6; --warn-line:#e6a700; --warn-fg:#7a5200;
+    --tip-bg:#eef7ee; --tip-line:#3f9142; --tip-fg:#1f5423;
+    --danger-bg:#fdeeee; --danger-line:#d1453b; --danger-fg:#8a1f18;
+    --code-fg:#24292f;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#16191d; --bg-soft:#1c2025; --bg-code:#22272e;
+      --fg:#e6e9ec; --fg-soft:#aeb6bf; --fg-faint:#7d8791;
+      --line:#2b3138; --line-strong:#3a424b;
+      --accent:#58a6ff; --accent-soft:#17293d;
+      --warn-bg:#2a2416; --warn-line:#a97c00; --warn-fg:#e8c56b;
+      --tip-bg:#16241a; --tip-line:#3f9142; --tip-fg:#9ad79d;
+      --danger-bg:#2a1a19; --danger-line:#c0473d; --danger-fg:#f0a9a2;
+      --code-fg:#e6e9ec;
+    }
+  }
+  *{box-sizing:border-box;}
+  html{scroll-behavior:smooth;}
+  body{
+    margin:0; background:var(--bg); color:var(--fg);
+    font-family:"Segoe UI","Inter","Noto Sans","DejaVu Sans",-apple-system,sans-serif;
+    font-size:15px; line-height:1.75; -webkit-font-smoothing:antialiased;
+  }
+  .layout{display:flex; align-items:flex-start; max-width:1220px; margin:0 auto;}
+  /* ---------- sidebar ---------- */
+  nav{
+    position:sticky; top:0; flex:0 0 252px; height:100vh; overflow-y:auto;
+    padding:28px 16px 40px 24px; border-right:1px solid var(--line);
+    background:var(--bg-soft);
+  }
+  nav .brand{font-weight:700; font-size:15px; letter-spacing:.02em; margin-bottom:2px;}
+  nav .ver{font-size:12px; color:var(--fg-faint); margin-bottom:18px;}
+  nav a{
+    display:block; padding:5px 10px; margin:1px 0; border-radius:6px;
+    color:var(--fg-soft); text-decoration:none; font-size:13.5px;
+    border-left:2px solid transparent;
+  }
+  nav a:hover{background:var(--accent-soft); color:var(--accent);}
+  nav a.sub{padding-left:22px; font-size:13px; color:var(--fg-faint);}
+  /* ---------- body ---------- */
+  main{flex:1 1 auto; min-width:0; padding:40px 44px 96px; max-width:940px;}
+  header.doc{border-bottom:1px solid var(--line); padding-bottom:22px; margin-bottom:34px;}
+  header.doc h1{font-size:28px; line-height:1.3; margin:0 0 10px; letter-spacing:-.01em;}
+  header.doc .meta{font-size:13px; color:var(--fg-faint); display:flex; gap:18px; flex-wrap:wrap;}
+  header.doc .meta b{color:var(--fg-soft); font-weight:600;}
+  h2{
+    font-size:20px; margin:46px 0 14px; padding-top:10px;
+    border-top:1px solid var(--line); letter-spacing:-.01em;
+  }
+  h2:first-of-type{border-top:none; padding-top:0; margin-top:0;}
+  h2 .num{color:var(--accent); font-weight:700; margin-right:10px;}
+  h3{font-size:16px; margin:26px 0 10px; color:var(--fg);}
+  h3::before{content:"▍"; color:var(--accent); margin-right:6px; font-size:14px;}
+  h4{font-size:14.5px; margin:20px 0 8px; color:var(--fg-soft);}
+  p{margin:10px 0;}
+  ul,ol{margin:10px 0; padding-left:24px;}
+  li{margin:5px 0;}
+  code{
+    font-family:"Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace;
+    background:var(--bg-code); color:var(--code-fg);
+    padding:1.5px 6px; border-radius:4px; font-size:13px;
+    border:1px solid var(--line);
+  }
+  pre{
+    background:var(--bg-code); border:1px solid var(--line); border-radius:8px;
+    padding:14px 16px; overflow-x:auto; margin:14px 0;
+    font-family:"Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace;
+    font-size:13px; line-height:1.6;
+  }
+  pre code{background:none; border:none; padding:0; font-size:inherit;}
+  /* ---------- tables ---------- */
+  .tw{overflow-x:auto; margin:16px 0; border:1px solid var(--line); border-radius:8px;}
+  table{border-collapse:collapse; width:100%; font-size:14px; background:var(--bg);}
+  th,td{padding:9px 13px; text-align:left; vertical-align:top; border-bottom:1px solid var(--line);}
+  th{background:var(--bg-soft); font-weight:600; color:var(--fg-soft); white-space:nowrap; font-size:13.5px;}
+  tr:last-child td{border-bottom:none;}
+  tbody tr:hover{background:var(--bg-soft);}
+  td code{white-space:nowrap;}
+  /* ---------- callouts ---------- */
+  .box{border-left:3px solid var(--line-strong); border-radius:0 8px 8px 0; padding:12px 16px; margin:16px 0; font-size:14px;}
+  .box p{margin:6px 0;}
+  .box p:first-child{margin-top:0;} .box p:last-child{margin-bottom:0;}
+  .box .t{font-weight:700; display:block; margin-bottom:4px; font-size:13.5px;}
+  .box.warn{background:var(--warn-bg); border-left-color:var(--warn-line);}
+  .box.warn .t{color:var(--warn-fg);}
+  .box.tip{background:var(--tip-bg); border-left-color:var(--tip-line);}
+  .box.tip .t{color:var(--tip-fg);}
+  .box.danger{background:var(--danger-bg); border-left-color:var(--danger-line);}
+  .box.danger .t{color:var(--danger-fg);}
+  kbd{
+    font-family:inherit; font-size:12.5px; padding:1px 6px; border-radius:4px;
+    border:1px solid var(--line-strong); border-bottom-width:2px;
+    background:var(--bg-soft); color:var(--fg-soft); white-space:nowrap;
+  }
+  /* ---------- window schematic ---------- */
+  .schematic{margin:18px 0; border:1px solid var(--line-strong); border-radius:10px;
+    overflow:hidden; background:var(--bg-soft);}
+  .srow{display:flex; align-items:center; gap:12px; padding:9px 14px;
+    border-bottom:1px solid var(--line);}
+  .srow .sbar{flex:1 1 auto; min-width:0; background:var(--bg); border:1px solid var(--line-strong);
+    border-radius:6px; padding:6px 10px; font-size:13px; color:var(--fg-soft);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .srow .stag{flex:0 0 auto; font-size:12px; color:var(--fg-faint); white-space:nowrap;}
+  .sbody{display:flex; gap:10px; padding:10px 14px 14px;}
+  .sside{flex:0 0 92px; display:flex; align-items:center; justify-content:center;
+    text-align:center; font-size:12.5px; color:var(--fg-soft);
+    background:var(--bg); border:1px solid var(--line-strong); border-radius:6px;
+    line-height:1.4; padding:8px 4px;}
+  .smain{flex:1 1 auto; min-width:0; display:flex; flex-direction:column; gap:8px;}
+  .stabs{background:var(--bg); border:1px solid var(--line-strong); border-bottom:none;
+    border-radius:6px 6px 0 0; padding:6px 10px; font-size:12.5px; color:var(--accent);
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .scontent{flex:1 1 auto; min-height:56px; display:flex; align-items:center;
+    justify-content:center; background:var(--bg); border:1px solid var(--line-strong);
+    border-radius:0 0 6px 6px; font-size:13px; color:var(--fg-faint);}
+  hr{border:none; border-top:1px solid var(--line); margin:36px 0;}
+  footer{margin-top:48px; padding-top:18px; border-top:1px solid var(--line);
+    font-size:12.5px; color:var(--fg-faint);}
+  @media (max-width:900px){
+    .layout{display:block;}
+    nav{position:static; height:auto; border-right:none; border-bottom:1px solid var(--line); padding:20px;}
+    nav a{display:inline-block; margin:2px 4px 2px 0;}
+    main{padding:26px 20px 70px;}
+  }
+  @media print{
+    nav{display:none;} main{max-width:none; padding:0;}
+    body{font-size:11.5pt;} h2{page-break-after:avoid;} table{page-break-inside:avoid;}
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+
+<nav>
+  <div class="brand">Vibration Analyzer</div>
+  <div class="ver">User Manual · v2.4.0</div>
+  <a href="#s1">1 · What this program does</a>
+  <a href="#s2">2 · Main window</a>
+  <a href="#s2b" class="sub">Tab overview</a>
+  <a href="#s2c" class="sub">Common controls</a>
+  <a href="#s3">3 · Waveform tab (file playback)</a>
+  <a href="#s4">4 · Live capture</a>
+  <a href="#s5">5 · Device config tab</a>
+  <a href="#s5live" class="sub">Online config (no reflash)</a>
+  <a href="#s6">6 · Two hard constraints</a>
+  <a href="#s6a" class="sub">Serial port ownership</a>
+  <a href="#s6b" class="sub">Wi-Fi target IP</a>
+  <a href="#s7">7 · Troubleshooting</a>
+  <a href="#s8">8 · Repository layout</a>
+  <a href="#s9">9 · Version history</a>
+</nav>
+
+<main>
+
+<header class="doc">
+  <h1>Vibration Analyzer · User Manual</h1>
+  <div class="meta">
+    <span><b>Applies to</b> v2.4.0</span>
+    <span><b>Updated</b> 2026-12-14</span>
+    <span><b>Author</b> shawn</span>
+    <span><b>Platform</b> Linux (WSL2 with WSLg)</span>
+  </div>
+</header>
+
+<h2 id="s1"><span class="num">1</span>What this program does</h2>
+<p>Two things:</p>
+<ol>
+  <li><b>Analyse recorded logs.</b> Open a <code>.log</code> captured by the device and get the six IMU axes / strain-gauge waveforms, statistics, spectra and offset views computed and plotted in one pass.</li>
+  <li><b>Watch the board live</b> (since v2.0.0). No file involved: the six-axis stream produced by the ESP32-S3 is read straight off the wire and scrolls on the waveform tab. The same tab can also change firmware settings.</li>
+</ol>
+<div class="box tip">
+  <span class="t">Starting it</span>
+  <p>Run <code>vibration-analyzer</code> in a WSL / Linux terminal (the release script installs it into <code>~/.local/bin</code>), or run the source directly with <code>python3 analyzer/main.py</code>. Pass a <code>.log</code> file or a whole folder to open it immediately:</p>
+  <p><code>vibration-analyzer ~/runs/2026-12-09/</code></p>
+</div>
+<div class="box warn">
+  <span class="t">What changed in v2.4.0</span>
+  <p><b>One repository, built and run on Linux, documented in English.</b> Host code and ESP32 firmware now share a single repository (<code>analyzer/</code> plus <code>firmware/esp32/</code>, whose commit history is merged in instead of being linked as a submodule). The build produces a native Linux binary rather than a Windows <code>.exe</code>; file names, paths and this manual are English. Section 6 was rewritten because the serial port now belongs to Linux for both flashing and capture. <b>Behaviour is unchanged: same UI, same numbers.</b></p>
+</div>
+<div class="box warn">
+  <span class="t">Earlier milestones</span>
+  <p><b>2.3.x</b> — package renamed to <code>analyzer/</code>, entry point renamed <code>main.py</code>, code split page by page, firmware version reported on connect, Wi-Fi parameters configurable online, one master "send to device" button, virtual NICs filtered out of "use my IP".<br>
+  <b>2.2.x</b> — online sample-rate / range configuration, drop-frame statistics, a serial thread that no longer dies silently.<br>
+  <b>2.0.0–2.1.x</b> — live capture, device config tab, automatic <code>stream usb on</code>, serial handle released on stop.</p>
+</div>
+
+<h2 id="s2"><span class="num">2</span>Main window</h2>
+<div class="schematic">
+  <div class="srow">
+    <span class="sbar">Open folder · Export CSV · Export report · File name</span>
+    <span class="stag">row 1: file actions</span>
+  </div>
+  <div class="srow">
+    <span class="sbar">Point · Sample ◀ 1 ▶ · Leveling · ◀◀ prev point / next point ▶▶</span>
+    <span class="stag">row 2: navigation</span>
+  </div>
+  <div class="sbody">
+    <div class="sside">tree<br>view</div>
+    <div class="smain">
+      <div class="stabs">Waveform　Table　Statistics　Calc　Knee　Spectrum　Timeline　Mesh　Filter　Offset　Device</div>
+      <div class="scontent">content of the selected tab</div>
+    </div>
+  </div>
+</div>
+<p><b>Left tree view</b> lists logs by sub-folder. Clicking a single file analyses just that file; clicking a folder merges every log below it.</p>
+
+<h3 id="s2b">Tab overview</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:120px">Tab</th><th>Contents</th></tr></thead>
+<tbody>
+<tr><td><b>Waveform</b></td><td>Main tab. Six axes / strain gauge, and it also hosts live capture</td></tr>
+<tr><td>Table</td><td>Per-block numeric table</td></tr>
+<tr><td>Statistics</td><td>Grouped statistics</td></tr>
+<tr><td>Calc</td><td>Custom expression evaluation</td></tr>
+<tr><td>Knee</td><td>Strain gauge: baseline removal → square → T/H/L → normalise → rotate → find the valley</td></tr>
+<tr><td>Spectrum</td><td>Spectral analysis, optionally restricted to a selected time span</td></tr>
+<tr><td>Timeline</td><td>Time-based log lookup: heat map plus per-trigger detail</td></tr>
+<tr><td>Mesh</td><td>The 25 points of every bed-levelling run (measured plus fitted surface)</td></tr>
+<tr><td>Filter</td><td>Drops weakly triggered blocks by the final rising slope of az</td></tr>
+<tr><td>Offset</td><td>Per-point median / range of block-header values such as <code>bst_zoft</code></td></tr>
+<tr><td><b>Device</b></td><td>Reads and writes the firmware <code>sdkconfig</code>, sends runtime parameters, guides flashing</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="s2c">Common controls (everything except live capture)</h3>
+<ul>
+  <li><b>Mouse wheel</b>: wheel up = previous record, wheel down = next record, continuing across points</li>
+  <li><kbd>Ctrl</kbd> + wheel: jump 10 records at a time, handy in long files</li>
+  <li><kbd>←</kbd> / <kbd>→</kbd>: same as previous / next record</li>
+  <li><b>Left-drag horizontally</b> on any plot: select a time span for the Spectrum tab (a plain click without dragging clears it)</li>
+</ul>
+
+<h2 id="s3"><span class="num">3</span>Waveform tab (file playback)</h2>
+
+<h3>Row 1 · "View" group</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:150px">Control</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><b>View</b></td><td>Which channels to draw: <code>all six axes</code> (axes plus strain gauge) / <code>strain gauge</code> / a single channel such as <code>accel ax</code> … <code>gyro gz</code></td></tr>
+<tr><td><b>Reverse time</b></td><td>Mirrors the plot left to right. <b>Display only, the data is untouched.</b> Data is already in time order, so normally leave it off</td></tr>
+<tr><td><b>Live capture</b></td><td>Switches to live mode (section 4). Click again, or use "exit live" inside the tab, to come back</td></tr>
+<tr><td><b>Clear selection</b></td><td>Drops the selected time span</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Row 2 · "Axis range" group</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:150px">Control</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td>Channel dropdown</td><td>Which channel the Y limits apply to: <code>all channels</code>, a single axis, or <code>strain gauge</code>. Each channel keeps its own limits</td></tr>
+<tr><td>X min … max</td><td>Horizontal range in <b>sample index</b>. Empty = automatic</td></tr>
+<tr><td>Y min … max</td><td>Vertical range in engineering units. Empty = automatic</td></tr>
+<tr><td>Clear</td><td>Clears X/Y for every channel and returns to auto-scaling</td></tr>
+</tbody>
+</table>
+</div>
+<div class="box warn">
+  <span class="t">When limits apply</span>
+  <p><b>Both ends must be filled in</b>; reversed pairs are ignored. Leave them empty and each block is auto-scaled to its own data, which fills the plot best.</p>
+</div>
+
+<h3>Row 2 · navigation</h3>
+<ul>
+  <li><b>Point</b>: pick a measuring point; points can also be excluded from statistics</li>
+  <li><b>Sample</b>: <code>◀ number ▶</code> steps through records within the current point</li>
+  <li><b>Leveling</b>: only for probe files whose block headers carry <code>run=N/M</code>; jumps to the Nth levelling run</li>
+  <li><b>◀◀ prev point / next point ▶▶</b>: jump a whole point at a time</li>
+  <li>Small text at the bottom right: <code>record N of M</code>, numbered continuously across points</li>
+</ul>
+
+<h3>Bottom toolbar</h3>
+<p>The stock matplotlib toolbar: zoom, pan, rectangle zoom, save figure. The house icon resets to the full view.</p>
+
+<h2 id="s4"><span class="num">4</span>Live capture (since v2.0.0)</h2>
+<p>Click "live capture" in the toolbar and the waveform tab switches to the live view <b>in place</b> (no second window). Click again, or "exit live", to return to file playback.</p>
+
+<h3>Top two rows</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:170px">Control</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><b>Source</b></td><td><code>Wi-Fi UDP</code> / <code>USB serial</code> / <code>demo data</code></td></tr>
+<tr><td>UDP port</td><td>Default <code>5005</code>; <b>must match the target port compiled into the firmware</b></td></tr>
+<tr><td>Port / refresh / baud</td><td>Shown only for "USB serial". Refresh re-enumerates ports. The ESP32-S3 uses native USB-CDC, so baud rate does not affect throughput</td></tr>
+<tr><td>Time window</td><td>How many seconds are shown, 5 s by default</td></tr>
+<tr><td>Start / Stop / Clear</td><td>Start, stop, and empty the buffer</td></tr>
+<tr><td>Save CSV…</td><td>Writes raw int16 and converted values as 14 columns</td></tr>
+<tr><td>Accel / gyro range</td><td><b>Must match the range flashed into the firmware</b>, otherwise the numbers are wrong</td></tr>
+<tr><td>Blue hint</td><td><code>device → IP:port, local IP…</code> reminds you where the board should send</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Reading the plots</h3>
+<ul>
+  <li><b>Six axes = six independent panels</b>, 2 columns × 3 rows</li>
+  <li>Each title shows live <code>min / max / mean</code>, in the same units and format as file playback</li>
+  <li>One row at the bottom: instantaneous values (<code>AX</code> … <code>GZ</code>)</li>
+  <li>Last row: <code>frame rate</code> (compare against the configured ODR), <code>frames · dropped</code>, <code>CRC errors</code></li>
+</ul>
+
+<h3>Which source to use</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:120px">Source</th><th>Requires</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td><b>Wi-Fi UDP</b></td><td>Firmware flashed, board on the same network, target IP pointing at this machine</td><td>The firewall must allow that UDP port; under WSL see 6.2</td></tr>
+<tr><td><b>USB serial</b></td><td>Board attached to WSL (see 6.1) and the port not held by another program</td><td>The capture thread sends <code>stream usb on</code> itself, so it does not rely on the firmware default</td></tr>
+<tr><td><b>Demo data</b></td><td>No hardware</td><td>Useful for checking the UI and the frame rate; generated at the configured ODR</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>Two things the serial path does automatically (v2.1.0)</h3>
+<ul>
+  <li><b>Starts the stream on capture.</b> If "USB stream on at boot" is off in the firmware, the port opens but no frame ever arrives. The capture thread sends <code>stream usb on</code> first; repeating the command is idempotent.</li>
+  <li><b>Releases the port on stop.</b> Earlier versions kept the handle, so no other program (including a WSL flash) could open it. The thread now closes the handle and waits for it to finish (1.2 s at most).</li>
+</ul>
+
+<h2 id="s5"><span class="num">5</span>Device config tab</h2>
+<p>This tab <b>does not plot anything</b>: it is the control console for firmware parameters. Since v2.2.0 there are two routes — <b>online configuration</b> (recommended, no reflash) and <b>edit sdkconfig and reflash</b> (only when the firmware feature set changes).</p>
+
+<h3 id="s5live">Online configuration (since v2.2.0, strongly recommended)</h3>
+<div class="box tip">
+  <span class="t">Sample rate and range: this is the only control you need</span>
+  <p>The firmware exposes a <code>cfg</code> command and stores the values in NVS. <b>Sending takes effect immediately and survives power loss — no reflash, no WSL round trip.</b></p>
+</div>
+<ol>
+  <li>Pick the serial port (use "refresh" to re-enumerate) and click <b>connect</b>.</li>
+  <li>Once connected, the line next to the port shows the <b>firmware version and build time</b> (since v2.3.3): green when it matches the host, red with "reflash recommended" when it does not. That is how you tell whether the new firmware actually went in. The firmware also answers a <code>ver</code> command.</li>
+  <li>On connect the current device settings are read back into the three dropdowns.</li>
+  <li>Adjust <b>sample rate (ODR)</b>, <b>accelerometer range</b>, <b>gyroscope range</b> and click <b>send to device</b>.</li>
+  <li>The green line shows what the device reports back — <b>trust it</b>, not the local state.</li>
+  <li>Click <b>disconnect</b> when done. Leaving the tab disconnects too, so the port is never held.</li>
+</ol>
+<div class="box warn">
+  <span class="t">Two preconditions</span>
+  <p>① The firmware must have the <code>cfg</code> command (flash once with v2.2.0 or newer). Older firmware answers "no device configuration".<br>
+     ② If the live tab is using the port you cannot connect — stop capture there first.</p>
+</div>
+
+<div class="box danger">
+  <span class="t">What can be sent online, and what still needs a flash</span>
+  <p><b>Sample rate, ranges and Wi-Fi parameters</b> can all be sent online: connect, click "send to device", the values take effect immediately and are stored in NVS, <b>no reflash</b>. "Write sdkconfig" only edits a text file in the repository, i.e. the compile-time defaults; those reach the firmware only after a manual build and flash in WSL (the flashing buttons were removed from the UI in v2.2.0). Day-to-day tuning goes through the online path.</p>
+  <p>One exception: <b>Wi-Fi support itself must be flashed once</b> with firmware that contains the Wi-Fi code and the <code>wifi</code> command. After that flash, SSID / password / IP / port / frames per packet can all be changed online.</p>
+</div>
+
+<h3>① Firmware project</h3>
+<p>Points at the firmware project inside this repository. The default is <code>firmware/esp32</code>, next to the <code>analyzer/</code> package.</p>
+<ul>
+  <li><b>Read config</b>: loads the project's <code>sdkconfig</code> into the forms below</li>
+  <li><b>Open folder</b>: opens the project directory in the file manager</li>
+</ul>
+
+<h3>② Hardware (compile time)</h3>
+<div class="box warn">
+  <span class="t">Sample rate and range are not here any more</span>
+  <p>Since v2.2.1 these three fields live only in the online configuration above. Changing <code>sdkconfig</code> here has <b>no effect</b> on them: the firmware reads NVS at boot and nobody reads the text file.</p>
+</div>
+<div class="tw">
+<table>
+<thead><tr><th style="width:200px">Field</th><th style="width:150px">Default</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td>Chip</td><td>LSM6DSO (0x6C)</td><td>Do not change</td></tr>
+<tr><td>SPI clock (MHz)</td><td>10</td><td>Normally leave it</td></tr>
+<tr><td>INT1 (DRDY) GPIO</td><td>-1</td><td>This board has only six wires (power, ground, 4-wire SPI) and no INT line, so <b>-1 selects FIFO polling</b>. A positive number makes the firmware wait for an interrupt that never arrives, capping throughput at about 20 frames/s</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>③ Wi-Fi / UDP streaming (online, no reflash)</h3>
+<p>Connect first, fill in the values below, then press the <b>"send to device (no reflash)"</b> button in the top-left corner — it sends sample rate, ranges and these six Wi-Fi fields in one go. The firmware applies them immediately and stores them in NVS, so they survive a power cycle. The form is filled automatically on connect; nothing needs to be read manually.</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:200px">Field</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td>Enable Wi-Fi UDP streaming</td><td>Only with this ticked does the board join Wi-Fi and send UDP; clearing it stops streaming but keeps the parameters</td></tr>
+<tr><td>SSID / password</td><td>The <b>router</b> the board joins. The default <code>MyWiFiSSID</code> is a placeholder and must be replaced. Leave the password empty for open networks</td></tr>
+<tr><td>Target host IP</td><td><b>This machine's address</b>, not the board's. Use a real NIC, see 6.2. Under WSL this is the Windows host address</td></tr>
+<tr><td>Target port</td><td>Default 5005; must match "UDP port" on the waveform tab</td></tr>
+<tr><td>Frames per packet</td><td>Default 20 → about 20.8 packets/s at 416 Hz. Smaller means lower latency, larger means less overhead; Wi-Fi only, USB is unaffected</td></tr>
+<tr><td>Use my IP</td><td>Fills "target host IP" with the detected address in one click</td></tr>
+<tr><td>Send to device (no reflash)</td><td>The single master button: sends sample rate, ranges and the six fields above. Wi-Fi travels as one atomic command, <code>wifi set ssid|pass|ip|port|batch|enable</code>, applied at once and stored in NVS</td></tr>
+</tbody>
+</table>
+</div>
+<div class="box tip">
+  <span class="t">Same mechanism as the sample rate</span>
+  <p>Wi-Fi parameters now use exactly the path ODR and range use: serial command → applied at once → stored in NVS → read back at boot. The first time you need firmware containing the <code>wifi</code> command; after that, no more flashing.</p>
+</div>
+
+<h3>④ USB and local storage</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:200px">Field</th><th style="width:150px">Default</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td>USB stream on at boot</td><td>ticked</td><td>Kconfig defaults to off; this project's <code>sdkconfig</code> turns it on so the board starts streaming as soon as it powers up. When off, the analyzer sends <code>stream usb on</code> itself</td></tr>
+<tr><td>Mount point</td><td>/storage</td><td>Where SD / local storage is mounted</td></tr>
+<tr><td>Flush threshold (B)</td><td>4096</td><td>How many bytes are buffered before writing to disk</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>⑤ Writing sdkconfig</h3>
+<ul>
+  <li><b>Read current config</b>: re-reads the project file</li>
+  <li><b>Write sdkconfig</b>: writes the form values back. <b>It backs the file up first</b>, replaces values in place and writes atomically</li>
+</ul>
+
+<h3>⑥ Device log</h3>
+<p>Results of online reads and sends appear in the black box at the bottom. <b>There is no build/flash button in the UI since v2.2.0</b>: flashing holds the serial port and had to move it between Linux and Windows, which day-to-day tuning does not need.</p>
+<div class="box tip">
+  <span class="t">When you do need to flash (manual)</span>
+  <p>In WSL:</p>
+  <p><code>. ~/.espressif/tools/activate_idf_v5.4.5.sh</code><br>
+     <code>cd firmware/esp32 &amp;&amp; idf.py -p /dev/ttyACM0 flash</code></p>
+  <p>The device must be attached to WSL first: <code>usbipd attach --wsl --busid 1-4</code> from Windows. Because the analyzer now also runs inside WSL, that single attach serves both flashing and capture — no ping-pong.</p>
+</div>
+
+<h3>Typical workflows</h3>
+<ol>
+  <li><b>Tune sample rate / ranges / Wi-Fi</b> (most common): pick the port → connect → change the dropdowns and the Wi-Fi form → press the master <b>"send to device (no reflash)"</b> button once → go back to the waveform tab and start capture or receive UDP. <b>No flashing</b>, provided the board already runs firmware with the <code>wifi</code> command.</li>
+  <li><b>Change chip / SPI / INT1 / USB defaults</b>: "read config" → edit → "write sdkconfig" → build and flash manually in WSL.</li>
+</ol>
+
+<h3>How the UI and the firmware stay in sync</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:34%">On screen</th><th>When it refreshes</th></tr></thead>
+<tbody>
+<tr><td>Three dropdowns in online config</td><td>Read from the device <b>on connect</b>, and refreshed from the device's echo after every send (since v2.2.0)</td></tr>
+<tr><td>Wi-Fi form</td><td>Filled from the <code>cfg</code> reply <b>on connect</b>, refreshed from the echo after each send (since v2.3.0). Since v2.3.2 the tab has just the one master button</td></tr>
+<tr><td>Other fields on this tab</td><td><code>sdkconfig</code> is re-read <b>every time you switch to this tab</b> (since v2.1.1); "read config" does it on demand</td></tr>
+<tr><td>ODR / range on the live tab</td><td>Confirmed against the firmware <b>before capture starts</b> (since v2.2.0), so the values are the ones actually in force; without a device it falls back to <code>sdkconfig</code></td></tr>
+<tr><td>Actual sample rate / unit conversion</td><td>Driven by <b>the firmware running on the board</b>, not by a file. Online sends take effect at once; editing <code>sdkconfig</code> requires a manual flash</td></tr>
+</tbody>
+</table>
+</div>
+<div class="box warn">
+  <span class="t">"Edited the file" and "changed the firmware" are different things</span>
+  <p>The UI reads the <code>sdkconfig</code> text file; the firmware uses <b>values compiled into the binary</b>. So "the UI says 6664 but the board still runs 416" simply means the file was written and the board was never flashed.</p>
+  <p>Conversely, if you edit <code>sdkconfig</code> in WSL by hand, the dropdowns here only refresh on the next tab switch or the next live session; <b>before v2.1.1</b> they were read once and never again.</p>
+</div>
+
+<h2 id="s6"><span class="num">6</span>Two hard constraints</h2>
+
+<h3 id="s6a">1 · Serial port ownership: one owner at a time</h3>
+<p>The board exposes a single USB-CDC port. Whoever holds it — a terminal, a flashing tool, the analyzer — excludes everybody else.</p>
+<ul>
+  <li><b>Flashing</b> runs inside WSL (<code>idf.py</code>), so the device must be attached to WSL</li>
+  <li><b>Live USB capture</b> also runs inside WSL now that the analyzer is a Linux binary — the same attach serves both</li>
+</ul>
+<p>In day-to-day use you attach once and never think about it again. Windows still enumerates the board as a <code>COM</code> port while it is <i>not</i> attached to WSL; attaching is what takes it away from Windows.</p>
+<pre><code># Windows terminal: list devices and their status
+usbipd list
+
+# hand the board to WSL (flashing and capture both live there)
+usbipd attach --wsl --busid 1-4
+
+# give it back to Windows (only needed for Windows-side tools)
+usbipd detach --busid 1-4</code></pre>
+<div class="box warn">
+  <span class="t">Caveats</span>
+  <p><code>1-4</code> is this machine's BUSID for the ESP32-S3; use <code>usbipd list</code> to look it up elsewhere.</p>
+  <p><b>Unplugging, replugging or power-cycling the board invalidates the attach</b> — run the command again.</p>
+  <p><b>Release the port before attaching</b>, or you get "device busy". If the analyzer holds it, press "stop" on the live tab or close the program.</p>
+  <p><code>usbipd 5.3.0</code> dropped <code>--force</code>, so it cannot steal the device.</p>
+  <p>Wi-Fi UDP avoids the question entirely: the port is not involved.</p>
+</div>
+
+<h3 id="s6b">2 · The Wi-Fi target IP must be a real interface</h3>
+<p>Machines with VMware / Docker / Hyper-V installed also own addresses such as <code>192.168.192.1</code>, <code>172.17.0.1</code> or <code>172.23.48.1</code>. <b>Sending to those goes nowhere</b>: the board transmits to an address nobody listens on and the waveform tab stays at 0 frames.</p>
+<p>Since v2.3.4 "use my IP" <b>filters by interface name</b> and skips VMware / WSL / Docker / Bluetooth / virtual adapters, listing real Wi-Fi and Ethernet interfaces with wireless first. One click is usually enough.</p>
+<div class="box warn">
+  <span class="t">Inside WSL the address is the Windows host's, not WSL's</span>
+  <p>WSL2 runs behind NAT: a board on the LAN cannot reach the <code>172.x</code> address of the WSL VM. Two consequences:</p>
+  <p>① "Use my IP" returns the <b>Windows host</b> address first (marked "windows host"); point the board there.<br>
+     ② Traffic has to be forwarded into WSL. Run <code>scripts/wsl-portproxy.ps1</code> once in an <b>administrator</b> PowerShell — it adds a <code>portproxy</code> rule for UDP 5005 plus the matching firewall rule. Re-run it whenever WSL's internal address changes (after a <code>wsl --shutdown</code>).</p>
+</div>
+<p>Manual check either way: <code>ip -4 -o addr show scope global</code> inside WSL, or <code>ipconfig</code> on Windows looking for the <b>Wireless LAN adapter</b> / <b>Ethernet adapter</b> IPv4 address. Board and computer must be on the same subnet.</p>
+
+<h2 id="s7"><span class="num">7</span>Troubleshooting</h2>
+<div class="tw">
+<table>
+<thead><tr><th style="width:29%">Symptom</th><th style="width:25%">Cause</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>Flashing fails with <code>could not open port /dev/ttyACM0</code></td><td>Board not attached to WSL, or the port is held by the analyzer</td><td>Stop capture / close the holder, then <code>usbipd attach --wsl --busid 1-4</code></td></tr>
+<tr><td><code>ls /dev/ttyACM*</code> prints nothing</td><td>Not attached, or a charge-only cable</td><td>Use a data cable; attach again</td></tr>
+<tr><td>Port list on the live tab is empty</td><td>Device still attached to Windows</td><td><code>usbipd attach --wsl --busid 1-4</code></td></tr>
+<tr><td><code>idf.py: command not found</code></td><td>ESP-IDF environment not active</td><td><code>. ~/.espressif/tools/activate_idf_v5.4.5.sh</code>; install via EIM if the script is missing</td></tr>
+<tr><td>UDP stays at 0 frames</td><td>SSID still the placeholder <code>MyWiFiSSID</code>, target IP is not this machine, firewall blocking, board not joined, or parameters never sent</td><td>Set the real SSID; press "use my IP"; check the device log for <code>WIFI ... conn=1</code>; verify the UDP port; under WSL run <code>scripts/wsl-portproxy.ps1</code>; allow the port on the firewall</td></tr>
+<tr><td>Wi-Fi send does nothing / no config read back</td><td>Firmware too old (no <code>wifi set</code>), or not connected</td><td>Flash firmware with the <code>wifi</code> command once, then connect before sending</td></tr>
+<tr><td>USB stays at 0 frames</td><td>USB streaming off in firmware, or frames corrupted by line-ending translation</td><td>v2.1.0+ sends <code>stream usb on</code>; if still silent check <code>CONFIG_NEWLIB_STDOUT_LINE_ENDING_LF=y</code> (CRLF turns a binary frame into 33 bytes and breaks every CRC)</td></tr>
+<tr><td>Values clearly too large or too small</td><td>Range on the waveform tab differs from the firmware range</td><td>Use the same value in both places</td></tr>
+<tr><td>Dropped-frame count keeps climbing</td><td>Too many frames per packet, or a weak link</td><td>Lower frames per packet to 10, move closer to the router</td></tr>
+<tr><td>Frame rate silently drops to 0</td><td>Older serial thread exited quietly on an exception (port stolen, device reset)</td><td>Fixed in v2.2.1: it reports the reason and stops. <b>The usual trigger is the device tab still holding the same port</b> — disconnect there first</td></tr>
+<tr><td>Dropped frames stuck at 0</td><td>The batch protocol has no sequence number, so the old host-side counter never moved</td><td>v2.2.1 counts gaps in the packet header timestamps. The firmware's own <code>usb_drops</code> counter is in the <code>status</code> reply</td></tr>
+<tr><td>Values exceed the range limit (e.g. 8.1 g on a ±8 g range)</td><td>Buffered samples keep the scale factor they were written with; changing the range later does not rescale history</td><td>Stop capture → make the online config and the waveform tab agree → start again</td></tr>
+<tr><td>CRC errors non-zero</td><td>Poor cable or contact, or CRLF translation on stdout</td><td>Swap the cable; confirm <code>CONFIG_NEWLIB_STDOUT_LINE_ENDING_LF=y</code></td></tr>
+<tr><td>Port unusable after stopping capture</td><td>Older builds did not release the handle</td><td>Fixed in v2.1.0; close the program on older builds</td></tr>
+<tr><td>Sample rate capped at ~20 Hz</td><td>INT1 configured although the line is not wired, so the firmware waits out the 50 ms DRDY timeout</td><td>Set "INT1 (DRDY) GPIO" to <code>-1</code> on the device tab and reflash</td></tr>
+<tr><td>Build fails with <code>is currently active in the environment</code></td><td><code>idf.py</code> compares the PYTHON path in CMakeCache textually (it does not resolve symlinks)</td><td>v2.1.0 realigns the cache before building; no <code>fullclean</code> needed</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="s8"><span class="num">8</span>Repository layout</h2>
+<div class="tw">
+<table>
+<thead><tr><th style="width:270px">Path</th><th>Purpose</th></tr></thead>
+<tbody>
+<tr><td><code>analyzer/main.py</code></td><td><b>Single host entry point</b>: parses arguments, opens the window, runs the event loop. This is what the build freezes</td></tr>
+<tr><td><code>analyzer/app.py</code></td><td>Main window <code>AnalyzerWindow</code>, assembling the waveform / table / statistics mixins and the panels</td></tr>
+<tr><td><code>analyzer/config.py</code></td><td>Version, colours, log-parsing regexes, protocol constants — bump the version here only</td></tr>
+<tr><td><code>analyzer/dsp/</code></td><td>Eleven algorithm modules: basic processing, filters, wavelets, spectrum, mains cancellation, strain criteria, metrics, bed fitting, knee, probe features, offset</td></tr>
+<tr><td><code>analyzer/data/</code></td><td>Log parsing: primitives, five log models, loading and batch scanning</td></tr>
+<tr><td><code>analyzer/imu/</code></td><td>Device layer: frame protocol, local networking, serial / UDP sources, device parameters</td></tr>
+<tr><td><code>analyzer/pages/</code></td><td>One module per tab; waveform / table / statistics are mixins</td></tr>
+<tr><td><code>analyzer/ui/</code></td><td>Window frame, shared widgets, formatting, UI strings, lazy matplotlib import</td></tr>
+<tr><td><code>firmware/esp32/</code></td><td>ESP32-S3 firmware sources, merged into this repository together with their history</td></tr>
+<tr><td><code>firmware/README.md</code></td><td>Firmware notes: version, flashing, console commands, both data channels</td></tr>
+<tr><td><code>scripts/build.py</code></td><td>Builds the standalone binary into <code>dist/</code></td></tr>
+<tr><td><code>scripts/deploy.py</code></td><td>Installs it to <code>~/.local/bin</code> plus a desktop entry</td></tr>
+<tr><td><code>scripts/wsl-portproxy.ps1</code></td><td>Forwards UDP 5005 from the Windows host into WSL (run once, as administrator)</td></tr>
+<tr><td><code>tests/smoke.py</code></td><td>Self-check: synthetic log → window → all 11 tabs → algorithm spot checks</td></tr>
+<tr><td><code>tools/bst_zoft_viewer.py</code></td><td>Standalone helper: per-point <code>bst_zoft</code> curves and value distribution</td></tr>
+<tr><td><code>docs/</code></td><td>This manual and <code>CHANGELOG.md</code></td></tr>
+<tr><td><code>vibration-analyzer.spec</code></td><td>The only build spec; the version in the binary name is read from <code>analyzer/config.py</code></td></tr>
+<tr><td><code>vibration-analyzer.ico</code></td><td>Application icon (used by Windows builds)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2 id="s9"><span class="num">9</span>Version history</h2>
+<p>Every release is described in full in <code>docs/CHANGELOG.md</code>. Recent entries:</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:100px">Version</th><th style="width:110px">Date</th><th>Summary</th></tr></thead>
+<tbody>
+<tr><td><b>2.4.0</b></td><td>2026-12-14</td><td>Single repository (firmware history merged), Linux build and runtime, English file names and documentation, Linux networking path (host IP + portproxy)</td></tr>
+<tr><td>2.3.9</td><td>2026-12-14</td><td>Package renamed <code>klippy/</code> → <code>analyzer/</code></td></tr>
+<tr><td>2.3.8</td><td>2026-12-14</td><td>Entry point renamed to <code>main.py</code>; <code>app.py</code> reduced to window assembly</td></tr>
+<tr><td>2.3.7</td><td>2026-12-13</td><td>Repository split into host and firmware halves; randomly named launcher removed</td></tr>
+<tr><td>2.3.6</td><td>2026-12-13</td><td>The 20k-line single file split into a package</td></tr>
+<tr><td>2.3.5</td><td>2026-12-13</td><td>No console flash on tab switch; NIC list cached; firmware check by minimum version</td></tr>
+<tr><td>2.3.4</td><td>2026-12-12</td><td>"Use my IP" skips virtual adapters (Wi-Fi UDP stopped being empty)</td></tr>
+<tr><td>2.3.3</td><td>2026-12-12</td><td>Firmware reports version and build time; host warns on mismatch</td></tr>
+<tr><td>2.3.2</td><td>2026-12-12</td><td>One master "send to device" button on the device tab</td></tr>
+<tr><td>2.3.1</td><td>2026-12-12</td><td>Wi-Fi parameters sent as one atomic command</td></tr>
+<tr><td>2.3.0</td><td>2026-12-12</td><td>Wi-Fi parameters configurable online</td></tr>
+<tr><td>2.2.2</td><td>2026-12-12</td><td>Fixed the capture startup crash introduced in 2.2.1</td></tr>
+<tr><td>2.2.1</td><td>2026-12-11</td><td>Drop-frame statistics; serial thread no longer dies silently</td></tr>
+<tr><td>2.2.0</td><td>2026-12-11</td><td>Online sample-rate / range configuration (no reflash)</td></tr>
+<tr><td>2.1.0</td><td>2026-12-11</td><td>Port released on stop; automatic <code>stream usb on</code></td></tr>
+<tr><td>2.0.0</td><td>2026-12-11</td><td>Live capture and the device config tab</td></tr>
+</tbody>
+</table>
+</div>
+
+<footer>
+  Vibration Analyzer v2.4.0 · Linux build · documentation in English, code comments in Chinese
+</footer>
+
+</main>
+</div>
+</body>
+</html>

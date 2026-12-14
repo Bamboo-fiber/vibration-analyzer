@@ -7,9 +7,9 @@
 
 | | |
 |---|---|
-| 仓库 | <https://github.com/creality-shawn/Vibration_Analyzer> |
-| 本地路径（WSL） | `~/projects/波形分析工具/firmware/esp32` |
-| git 形态 | 本项目的 **submodule**（独立仓库、独立历史，见文末） |
+| 仓库 | <https://github.com/creality-shawn/vibration-analyzer>（上位机 + 固件同仓） |
+| 本地路径（WSL） | `~/projects/vibration-analyzer/firmware/esp32` |
+| git 形态 | 普通目录：固件的提交历史用 subtree 并入了本仓库（见文末） |
 | 芯片 | ESP32-S3（原生 USB-Serial-JTAG + Wi-Fi） |
 | 工具链 | ESP-IDF v5.4.5，`source ~/.espressif/tools/activate_idf_v5.4.5.sh` |
 | 固件版本 | `main/main.c` 的 `FW_VERSION`，当前 **2.3.4** |
@@ -21,7 +21,7 @@
 
 ```bash
 source ~/.espressif/tools/activate_idf_v5.4.5.sh
-cd ~/projects/波形分析工具/firmware/esp32
+cd ~/projects/vibration-analyzer/firmware/esp32
 idf.py build
 idf.py -p /dev/ttyACM0 flash monitor      # 板子走原生 USB 时是 ttyACM0
 ```
@@ -85,24 +85,17 @@ Kconfig（`sdkconfig.defaults`）只是**出厂默认值**；运行时下发过�
 
 ## 目录与 git
 
-`firmware/esp32/` 是 **git submodule**：它有自己独立的仓库和提交历史，上位机仓库
-只在 `.gitmodules` 里记一条 URL、在索引里记一个 commit 指针。这样两边的版本可以
-分别演进，但「这个上位机版本配哪版固件」被指针钉死，不会各说各话。
+`firmware/esp32/` 是**本仓库里的普通目录**，不是 submodule。固件原来是一个独立仓库，
+2.4.0 起它的提交历史用 git subtree（`read-tree --prefix`）并了进来：一条提交线里既有
+上位机的历史，也有固件的全部历史，`git log -- firmware/esp32` 就能看到。
 
-日常只需要三条命令：
-
-```bash
-git -C firmware/esp32 status                  # 固件改了哪些
-git -C firmware/esp32 commit -am "..."        # 提交固件（在固件仓库里）
-git add firmware/esp32 && git commit -m "..." # 把指针挪到新固件，记在上位机仓库
-```
-
-clone 整个项目时要带上子模块：
+这样做的原因很简单：一个目录里同时有上下位机，clone 一次就够，不用
+`--recurse-submodules`；改完固件在根目录提交一次即可，不会再出现「固件指针忘了挪、
+别人拉到旧固件」这种问题。
 
 ```bash
-git clone --recurse-submodules https://github.com/creality-shawn/Waveform-Analyzer.git
-# 已经 clone 过的：
-git submodule update --init --recursive
+git status                     # 上位机和固件都在这一条线里
+git log --oneline -5 -- firmware/esp32
 ```
 
 固件的 `build/`、`sdkconfig`、`managed_components/` 都被固件自己的 `.gitignore`

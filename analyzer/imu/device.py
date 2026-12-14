@@ -27,9 +27,16 @@ IMU_GYRO_LSB_MDPS = {250: 8.75, 500: 17.5, 1000: 35.0, 2000: 70.0}
 IMU_ODR_STEPS = (104, 208, 416, 833, 1666, 3332, 6664)
 
 
-IMU_PROJECT_DEFAULT = (
-    r"\\wsl.localhost\Ubuntu\home\zxw122929\projects\VIBRATION_ANALYZER"
-    if os.name == "nt" else "/home/zxw122929/projects/VIBRATION_ANALYZER")
+def _default_project():
+    """固件工程默认目录：仓库里的 firmware/esp32，打包后回退到开发目录。"""
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    cand = os.path.join(here, "firmware", "esp32")
+    if os.path.isdir(cand):
+        return cand
+    return os.path.expanduser("~/projects/vibration-analyzer/firmware/esp32")
+
+
+IMU_PROJECT_DEFAULT = _default_project()
 
 
 

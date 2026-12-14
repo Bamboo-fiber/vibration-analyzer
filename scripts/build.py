@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""打包 exe：python scripts/build.py [--clean]
+"""Build the standalone binary: python3 scripts/build.py [--clean]
 
-版本号取自 analyzer/config.py 的 APP_VERSION，产物是 dist/波形分析器_v<版本>.exe。
-不再需要为每个版本复制一份 .spec。
+The version comes from APP_VERSION in analyzer/config.py; the output is
+dist/vibration-analyzer_v<version> on Linux and ..._v<version>.exe on
+Windows. PyInstaller only ever builds for the host platform, so this
+script needs no platform switch.
 """
 import importlib.util
 import os
@@ -11,8 +13,14 @@ import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPEC = os.path.join(ROOT, "波形分析器.spec")
-FALLBACK = r"C:/Users/122929/.venvs/wave/Scripts/pyinstaller.exe"
+SPEC = os.path.join(ROOT, "vibration-analyzer.spec")
+EXE_SUFFIX = ".exe" if sys.platform == "win32" else ""
+# Used when the running interpreter has no PyInstaller: the venv that
+# releases are built with (same name on Windows and Linux).
+FALLBACKS = [
+    os.path.expanduser("~/.venvs/wave/bin/pyinstaller"),
+    os.path.expanduser("~/.venvs/wave/Scripts/pyinstaller.exe"),
+]
 
 
 def app_version():
@@ -23,31 +31,32 @@ def app_version():
 def pyinstaller():
     if importlib.util.find_spec("PyInstaller"):
         return [sys.executable, "-m", "PyInstaller"]
-    if os.path.exists(FALLBACK):
-        return [FALLBACK]
-    raise SystemExit("找不到 PyInstaller：pip install pyinstaller")
+    for p in FALLBACKS:
+        if os.path.exists(p):
+            return [p]
+    raise SystemExit("PyInstaller not found: pip install pyinstaller")
 
 
 def main(argv):
     ver = app_version()
-    out = os.path.join(ROOT, "dist", "波形分析器_v%s.exe" % ver)
+    out = os.path.join(ROOT, "dist", "vibration-analyzer_v%s%s" % (ver, EXE_SUFFIX))
     if os.path.exists(out):
-        print("先删旧产物：", out)
+        print("removing previous artifact:", out)
         os.remove(out)
 
     cmd = pyinstaller() + ["--noconfirm", SPEC]
     if "--clean" in argv:
-        # 交给 PyInstaller 自己的缓存清理，别整目录递归删
+        # Let PyInstaller clear its own cache; never delete directories here.
         cmd.insert(2, "--clean")
-    print("版本 %s\n执行：%s" % (ver, " ".join(cmd)))
+    print("version %s\nrunning: %s" % (ver, " ".join(cmd)))
     rc = subprocess.call(cmd, cwd=ROOT)
     if rc != 0:
-        print("打包失败，退出码 %d" % rc)
+        print("build failed, exit code %d" % rc)
         return rc
     if not os.path.exists(out):
-        print("没找到产物：", out)
+        print("artifact missing:", out)
         return 1
-    print("完成：%s（%.1f MB）" % (out, os.path.getsize(out) / 1048576))
+    print("done: %s (%.1f MB)" % (out, os.path.getsize(out) / 1048576))
     return 0
 
 

@@ -1,18 +1,24 @@
 # -*- coding: utf-8 -*-
-"""发布 exe 到桌面：python scripts/deploy.py
+"""Install the built binary so it can be launched by name.
 
-把 dist/ 里当前版本的 exe 复制到桌面，旧版本的 波形分析器_v*.exe 移入回收站
-（不是直接删，留着可还原）。
+Linux  : copies dist/vibration-analyzer_v<ver> to ~/.local/bin/vibration-analyzer
+         and writes a .desktop entry, so `vibration-analyzer` works from any
+         terminal and the app appears in the WSLg application list.
+Windows: copies the exe to the Desktop and sends previous versions to the
+         Recycle Bin (undoable, not deleted).
+
+Usage: python3 scripts/deploy.py
 """
-import ctypes
 import glob
 import os
 import re
 import shutil
+import stat
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DESKTOP = os.path.join(os.path.expanduser("~"), "Desktop")
+EXE_SUFFIX = ".exe" if sys.platform == "win32" else ""
+NAME = "vibration-analyzer"
 
 
 def app_version():
@@ -20,8 +26,39 @@ def app_version():
     return re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', src, re.M).group(1)
 
 
+def artifact(ver):
+    return os.path.join(ROOT, "dist", "%s_v%s%s" % (NAME, ver, EXE_SUFFIX))
+
+
+def deploy_linux(src):
+    bin_dir = os.path.join(os.path.expanduser("~"), ".local", "bin")
+    os.makedirs(bin_dir, exist_ok=True)
+    dst = os.path.join(bin_dir, NAME)
+    shutil.copyfile(src, dst)
+    os.chmod(dst, os.stat(dst).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    print("installed: %s (%.1f MB)" % (dst, os.path.getsize(dst) / 1048576))
+
+    app_dir = os.path.join(os.path.expanduser("~"), ".local", "share", "applications")
+    os.makedirs(app_dir, exist_ok=True)
+    entry = os.path.join(app_dir, NAME + ".desktop")
+    with open(entry, "w", encoding="utf-8", newline="\n") as f:
+        f.write(
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Name=Vibration Analyzer\n"
+            "Comment=Waveform analysis for IMU vibration logs\n"
+            "Exec=%s %%f\n"
+            "Terminal=false\n"
+            "Categories=Science;Engineering;\n" % dst
+        )
+    print("desktop entry: %s" % entry)
+    print("launch with: %s [log-file-or-folder]" % NAME)
+
+
 def to_recycle(paths):
-    """走 Win32 SHFileOperationW，和资源管理器「删除」一样进回收站。"""
+    """Win32 SHFileOperationW: same as Explorer's delete, lands in Recycle Bin."""
+    import ctypes
+
     class SHFILEOPSTRUCTW(ctypes.Structure):
         _fields_ = [("hwnd", ctypes.c_void_p),
                     ("wFunc", ctypes.c_uint),
@@ -42,27 +79,35 @@ def to_recycle(paths):
                          0, None, None)
     rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
     if rc != 0:
-        print("移入回收站失败（%d），保留原文件" % rc)
+        print("recycle bin failed (%d), files kept" % rc)
+
+
+def deploy_windows(src):
+    desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+    dst = os.path.join(desktop, os.path.basename(src))
+    shutil.copyfile(src, dst)
+    print("desktop updated: %s (%.1f MB)" % (dst, os.path.getsize(dst) / 1048576))
+
+    olds = [p for p in glob.glob(os.path.join(desktop, NAME + "_v*" + EXE_SUFFIX))
+            if os.path.normcase(p) != os.path.normcase(dst)]
+    if olds:
+        to_recycle(olds)
+        print("previous versions moved to Recycle Bin: %s"
+              % ", ".join(os.path.basename(p) for p in olds))
+    else:
+        print("no older version on the Desktop")
 
 
 def main():
     ver = app_version()
-    src = os.path.join(ROOT, "dist", "波形分析器_v%s.exe" % ver)
+    src = artifact(ver)
     if not os.path.exists(src):
-        print("没有产物，先跑 python scripts/build.py：", src)
+        print("nothing to deploy, run scripts/build.py first:", src)
         return 1
-
-    dst = os.path.join(DESKTOP, os.path.basename(src))
-    shutil.copyfile(src, dst)
-    print("已更新桌面：%s（%.1f MB）" % (dst, os.path.getsize(dst) / 1048576))
-
-    olds = [p for p in glob.glob(os.path.join(DESKTOP, "波形分析器_v*.exe"))
-            if os.path.normcase(p) != os.path.normcase(dst)]
-    if olds:
-        to_recycle(olds)
-        print("旧版本已移入回收站：%s" % "、".join(os.path.basename(p) for p in olds))
+    if sys.platform == "win32":
+        deploy_windows(src)
     else:
-        print("桌面上没有其它旧版本")
+        deploy_linux(src)
     return 0
 
 

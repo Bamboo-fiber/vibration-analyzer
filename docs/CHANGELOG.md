@@ -1,387 +1,414 @@
-# 版本记录（波形分析器）
+# Changelog — Vibration Analyzer
 
-## 版本号规则（语义化版本 SemVer 2.0.0）
+## Versioning (SemVer 2.0.0)
 
-格式 `MAJOR.MINOR.PATCH`，写在 `analyzer/config.py` 的 `APP_VERSION` 里。窗口标题只显示「波形分析器」，不带版本号。
+`MAJOR.MINOR.PATCH`, stored in `APP_VERSION` in `analyzer/config.py`. The window title shows the
+product name only, without a version number.
 
-| 段 | 什么时候 +1 | 例子 |
+| Segment | When it increments | Example |
 |---|---|---|
-| **MAJOR**（大功能 / 不兼容） | 加了成体系的模块、改了已有数据的算法口径、界面大改、日志格式不兼容 | 新增「频谱」整页 |
-| **MINOR**（小功能） | 多一个开关、多一列、多一张图、多一种导出 | 加「3点取中位」勾选框 |
-| **PATCH**（补丁） | 只修 bug、只调文案 / 布局，不改变已有行为 | 修热点图配色、防标签重叠 |
+| **MAJOR** (feature system / breaking) | A whole subsystem arrives, an existing calculation changes definition, the UI is redesigned, the log format breaks compatibility | A new "Spectrum" tab |
+| **MINOR** (small feature) | One more switch, column, plot or export option | A "median of 3 points" checkbox |
+| **PATCH** (fix) | Bug fixes, wording or layout only, no behaviour change | Fix heat-map colours, prevent label overlap |
 
-规则补充：
+Rules:
 
-- MAJOR 进位时后两段清零（1.4.2 → 2.0.0）；MINOR 进位时补丁段清零（1.4.2 → 1.5.0）。
-- 正式版才发 exe，文件名带版本号：`波形分析器_v1.0.0.exe`。
-- 一处改动同时含新功能和修复时，按**较高一段**进位。
+- A MAJOR bump resets the lower two segments (1.4.2 → 2.0.0); a MINOR bump resets the patch (1.4.2 → 1.5.0).
+- Only finished releases get shipped; the binary is named after the version, e.g. `vibration-analyzer_v2.4.0`.
+- A change that both adds something and fixes something takes the **higher** segment.
 
-## 历史号映射
+## Historical numbering
 
-工具早期用过 `V56.6 / V57.7` 这类「一次改动 +0.1」的编号，数字膨胀、无法判断改动大小。
-自本次起启用语义化版本，`V57.7` 之前视为开发期，不回溯编号：
+Early builds used `V56.6`, `V57.7` and so on, adding 0.1 per change; the numbers inflated and no longer
+told you the size of a change. Semantic versioning starts here; anything before `V57.7` is pre-release
+and is not renumbered:
 
-| 旧编号 | 新编号 |
+| Old | New |
 |---|---|
-| V56.6 及更早 | 开发期（未编号） |
-| V57.0 ~ V57.7 | 0.x 开发期 |
-| **V57.7 之后** | **1.0.0**（首个正式版） |
+| V56.6 and earlier | development, unnumbered |
+| V57.0 – V57.7 | 0.x development |
+| **after V57.7** | **1.0.0** (first release) |
 
-## 记录
+## Entries
 
-### 仓库结构 — 2026-12-14（未发版）
+### 2.4.0 — 2026-12-14
 
-上位机代码一行未改，exe 仍是 2.3.9；这一节只记仓库怎么放的。
+Repository consolidation and a move to Linux. One repository, English names and docs, nothing in the
+application's behaviour changed.
 
-- 整个项目迁到 WSL：`~/projects/波形分析工具`。以后所有改动都在这里，
-  Windows 桌面那份不再维护。
-- 换行统一为 LF，新增 `.gitattributes`（`* text=auto eol=lf`，二进制单独标注）。
-  此前 Windows 上改过的文件一进 Linux 就显示「整个文件全变」，diff 不可读。
-- 下位机源码并入 `firmware/esp32/`，注册为 **git submodule**，指向
-  `creality-shawn/Vibration_Analyzer`。原来的 `~/projects/VIBRATION_ANALYZER`
-  已移入此处，旧路径不再存在。
-- 固件 `build/` 因工程路径变化重建（CMakeCache 里的绝对路径会失效），
-  重新 `idf.py build` 通过，产物 `build/esp32s3_imu_daq.bin` 正常。
+- `analyzer/` and the ESP32 firmware now live in **one repository**. The firmware's commits were
+  merged under `firmware/esp32/` with subtree semantics (`read-tree --prefix`) instead of being
+  referenced by a submodule pointer, so both histories survive in a single clone.
+- **Build target is Linux.** `scripts/build.py` produces `dist/vibration-analyzer_v<ver>`, and
+  `scripts/deploy.py` installs it into `~/.local/bin` with a `.desktop` entry. The Windows branch
+  (Desktop copy plus Recycle Bin) is kept in the same scripts.
+- **All file names and paths are English**: `waveform.spec`-style Chinese names replaced by
+  `vibration-analyzer.spec` / `vibration-analyzer.ico`, `使用说明.html` → `docs/manual.html`.
+  The manual and this changelog are written in English; `README.md` stays in Chinese.
+- **Linux networking path**: `imu_local_ipv4()` gained a POSIX implementation (`ip -4 -o addr`,
+  virtual interfaces filtered) and, when running under WSL, asks the Windows host for its LAN
+  address and ranks it first — the board cannot reach the NAT'd `172.x` of the WSL VM. New
+  `scripts/wsl-portproxy.ps1` forwards UDP 5005 from the host into WSL.
+- Firmware project default is now resolved relative to the package (`firmware/esp32`), so the device
+  tab points at the right place on any machine and still falls back to `~/projects/...` when frozen.
+- Serial and USB handling needed no change: `ImuRawSerial` already had a POSIX branch, and every
+  Windows-only call (`usbipd`, DPI, `os.startfile`) was already guarded by `os.name`.
+
+Verified: `tests/smoke.py` passes on Linux (11 tabs, 9 figures, 21 axes, 45 curves); the frozen
+binary starts with no arguments, with a log file and with a folder. Firmware not reflashed.
 
 ### 2.3.9 — 2026-12-14
 
-包名去掉第三方项目的名字，纯改名，行为零改动，固件无需重烧。
+Package renamed away from a third-party project's naming. Rename only, no behaviour change, no reflash.
 
-- `klippy/` → `analyzer/`。2.3.7 借用了 Klipper 的目录命名，但本项目与 Klipper
-  没有任何关系；现在包名取产品名「波形分析器」的那一半。
-- 导入、`波形分析器.spec` 入口、`tests/smoke.py` 同步；启动仍为
-  `python analyzer/main.py [日志|文件夹]` 或 `python -m analyzer.main`。
-- README、使用说明、`firmware/README.md`、包内文件头注释中
-  「对应 Klipper 的 …」全部删除，只描述本项目自己的上位机 / 下位机划分。
+- `klippy/` → `analyzer/`. v2.3.7 borrowed Klipper's directory naming, but this project has nothing
+  to do with Klipper; the package now takes the host half of the product name.
+- Imports, the `波形分析器.spec` entry point and `tests/smoke.py` follow; startup is still
+  `python analyzer/main.py [log|folder]` or `python -m analyzer.main`.
+- Every "equivalent to Klipper's …" note removed from the README, the manual, `firmware/README.md`
+  and module docstrings; only this project's own host/MCU split is described.
 
-验证：冒烟测试全过（11 页签 / 9 图 / 21 轴 / 45 曲线），exe 三种启动方式正常。
+Verified: smoke test passes (11 tabs / 9 figures / 21 axes / 45 curves); three exe start modes fine.
 
 ### 2.3.8 — 2026-12-14
 
-入口文件改名，纯改名，行为零改动，固件无需重烧。
+Entry point renamed. Rename only, no behaviour change, no reflash.
 
-- `klippy/klippy.py` → `klippy/main.py`。包名与模块名同名（`klippy.klippy`）
-  读起来是「包.包」，改名后：目录名表示身份（上位机），文件名表示角色（入口）。
-- 启动命令：`python analyzer/main.py [日志|文件夹]` 或 `python -m analyzer.main`。
-- `波形分析器.spec` 的 Analysis 入口、`tests/smoke.py` 的导入同步更新。
-- `analyzer/app.py` 从 372 行减到 41 行：删掉 250 行已无人使用的再导出导入块，
-  只留窗口拼装（三个 Mixin + `AnalyzerWindow` + `open_viewer`）。
-- `analyzer/pages/__init__.py`、README 加「页签 ↔ 文件」对照表，一眼看出哪页在哪个文件。
-
-验证：冒烟测试全过（11 页签 / 9 图 / 21 轴 / 45 曲线），exe 三种启动方式正常。
+- `klippy/klippy.py` → `klippy/main.py`: package name and module name were identical
+  (`klippy.klippy`, "package.package"). Now the directory says which half it is and the file says
+  what it does.
+- `analyzer/app.py` reduced from 372 to 41 lines: 250 lines of re-exports nobody consumed were
+  deleted; only the three mixins, `AnalyzerWindow` and `open_viewer` remain.
+- `analyzer/pages/__init__.py` and the README gained a tab → file table.
+- Spec entry and `tests/smoke.py` imports updated.
 
 ### 2.3.7 — 2026-12-13
 
-目录与命名重构，按上位机 / 下位机两半重排。
-纯搬家，行为零改动，固件无需重烧。
+Directory and naming restructure, split into host and firmware halves. Pure relocation, no
+behaviour change, no reflash.
 
-- 新增 `klippy/` 包，`waveanalyzer/` 整体改名迁入；入口 `klippy/klippy.py`。
-- `grid_viewer.py` → `analyzer/app.py`；`GridViewerWindow` → `AnalyzerWindow`。
-- 删除 `deepseek_python_20260921_909b14.py`，其启动逻辑并入 `klippy/klippy.py`
-  （原来两处各有一份启动代码，现统一为一处，多文件拖入也支持）。
-- `firmware/README.md`：下位机版本、烧写、命令、协议、已知坑。
-- `scripts/build.py` / `scripts/deploy.py`：打包与发布脚本，版本号取自 `config.py`。
-- `tests/smoke.py`：造日志 → 开窗口 → 11 页签出图 → 算法抽查，一条命令自检。
-- 9 份历史 `.spec` 合并为 `波形分析器.spec` 一份，版本号自动读取。
-- `使用说明.html`、`CHANGELOG.md` 移入 `docs/`。
-
-验证：冒烟测试全过（11 页签 / 9 图 / 21 轴 / 45 曲线），exe 启动正常。
+- New `klippy/` package, `waveanalyzer/` renamed into it; entry point `klippy/klippy.py`.
+- `grid_viewer.py` → `app.py`; `GridViewerWindow` → `AnalyzerWindow`.
+- `deepseek_python_20260921_909b14.py` deleted; its startup logic merged into the entry point
+  (two copies of the same launcher were one maintenance hazard), which also gained multi-file support.
+- `firmware/README.md`: version, flashing, console commands, protocol, known traps.
+- `scripts/build.py` / `scripts/deploy.py`: build and release; version read from `config.py`.
+- `tests/smoke.py`: synthetic log → window → 11 tabs → algorithm spot checks, one command.
+- Nine historical `.spec` files collapsed into one, with the version read automatically.
+- Manual and changelog moved into `docs/`.
 
 ### 2.3.6 — 2026-12-13
-代码结构重构（纯搬家，不改任何算法与界面行为）。
-- `grid_viewer.py` 从 20,208 行拆到 **390 行**：只留入口，其余进 `waveanalyzer/` 包
-  - `dsp/` 11 个文件：基础处理 / 滤波 / 小波 / 频谱 / 工频抵消 / 应变 / 指标 / 网床 / 拐点 / 探针 / 偏移
-  - `data/` 3 个文件：解析原语 / 日志模型 / 加载与批量
-  - `imu/` 4 个文件：协议 / 本机网络 / 数据源 / 设备参数
-  - `pages/` 14 个文件：每页签一个；波形 / 数据表 / 统计按 Mixin 拆开
-  - `ui/` 6 个文件：kit / format / labels / mpl（matplotlib 延迟导入）/ pointdrop / shell
-- 入口 `deepseek_python_*.py` 不用改，`grid_viewer` 里的老名字仍可导入
-- 验证：三种日志解析结果、21 个算法函数输出与拆分前逐位一致；11 页签逐页渲染一致（107 项界面元素比对）
-- 仅上位机改动，固件无需重烧
+
+Code structure refactor (pure relocation, no algorithm or UI change).
+
+- `grid_viewer.py` went from 20,208 lines to **390**: entry only, everything else in `waveanalyzer/`.
+  - `dsp/` 11 files: basic / filters / wavelet / spectrum / mains cancellation / strain / metrics / mesh / knee / probe / offset
+  - `data/` 3 files: parsing primitives / log models / loading and batch
+  - `imu/` 4 files: protocol / local network / data sources / device parameters
+  - `pages/` 14 files: one per tab; waveform / table / statistics split as mixins
+  - `ui/` 6 files: kit / format / labels / mpl (lazy matplotlib) / pointdrop / shell
+- The `deepseek_python_*.py` launcher was untouched and old names remained importable.
+- Verified: three log formats parse identically, 21 algorithm outputs match the previous build
+  bit-for-bit, and all 11 tabs render identically (107 UI elements compared).
+- Host only, no reflash.
 
 ### 2.3.5 — 2026-12-13
-- 修复切到「设备配置」页弹出 PowerShell 控制台黑窗：v2.3.4 的 `imu_local_ipv4()` 用 `subprocess` 调 PowerShell 却没隐藏窗口
-- 修复由此引起的 USB / Wi-Fi 采集卡顿：该函数同步阻塞 UI 线程约 0.3~1 秒；现统一加 `CREATE_NO_WINDOW`，本机 IP 缓存 60 秒（点「用本机 IP」强制刷新）
-- `usbipd` 两处子进程同样隐藏窗口
-- 固件版本提示改为按最低兼容版本（2.3.3）判断，上位机单独升补丁版不再误报「建议烧写」
-- 仅上位机改动，固件无需重烧
+
+- Fixed the PowerShell console that flashed whenever the device tab was opened: v2.3.4's
+  `imu_local_ipv4()` shelled out without hiding the window.
+- Fixed the USB / Wi-Fi stutter that came with it: the call blocked the UI thread for 0.3–1 s. All
+  subprocesses now pass `CREATE_NO_WINDOW`, and the local IP list is cached for 60 s ("use my IP"
+  forces a refresh).
+- The two `usbipd` subprocesses hide their windows too.
+- Firmware version check now uses the minimum compatible version (2.3.3), so a host-only patch no
+  longer nags about reflashing.
+- Host only, no reflash.
 
 ### 2.3.4 — 2026-12-12
-- 修复「用本机 IP」误选 VMware / WSL 虚拟网卡导致 Wi-Fi UDP 0 帧：`imu_local_ipv4()` 改为按网卡名过滤，只返回真实物理网卡，WLAN 优先。
-- 修复 PowerShell 输出中文网卡名的 UTF-8 解码报错。
-- 固件版本宏同步到 2.3.4。
+
+- Fixed "use my IP" picking a VMware / WSL virtual adapter and leaving Wi-Fi UDP at 0 frames;
+  `imu_local_ipv4()` now filters by interface name and returns real physical NICs, wireless first.
+- Fixed UTF-8 decoding errors when PowerShell printed Chinese interface aliases.
+- Firmware version macro bumped to 2.3.4.
 
 ### 2.3.3 — 2026-12-12
-- 固件引入版本号 `FW_VERSION` 与编译时间戳，上电 / `cfg` / `ver` 均回显 `VER fw=… build=…`。
-- 上位机连接设备后显示固件版本与构建时间，与上位机版本不一致时红色提示需烧写。
-- 配套固件需重新烧写一次。
+
+- Firmware gained `FW_VERSION` and a build timestamp; boot, `cfg` and `ver` all echo `VER fw=… build=…`.
+- The host shows firmware version and build time after connecting, and warns in red when it does not
+  match the host version.
+- Requires flashing the matching firmware once.
 
 ### 2.3.2 — 2026-12-12
-- 设备配置页合并为单个「下发到设备（免烧写）」总按钮：一次下发采样率、量程和全部 Wi-Fi 参数。
-- 删除 Wi-Fi 区独立下发按钮与「从设备读取」按钮（连接时自动回读回填）。
-- 纯界面改动，固件无需重新烧写。
+
+- Device tab collapsed to a single "send to device (no reflash)" button: one press sends sample rate,
+  ranges and every Wi-Fi parameter.
+- The separate Wi-Fi send button and the "read from device" button are gone; connecting reads the
+  values back automatically.
+- UI only, no reflash.
 
 ### 2.3.1 — 2026-12-12
 
-修复 Wi-Fi 在线下发卡顿，控制区改为单按钮（PATCH，配套固件需重新烧写一次）。
+Fixed the Wi-Fi online-update stutter; control area reduced to one button (PATCH, matching firmware
+needs one flash).
 
-- **根因**：v2.3.0 一次连发 6 条 `wifi` 命令，第一条让 Wi-Fi 进入 connecting，
-  后续命令再调 `esp_wifi_set_config()` 被固件拒绝
-  （`ESP_ERR_WIFI_STATE: state is connecting, cannot set config`），SSID / 密码
-  没写进去、板子反复 `run → init` 掉线重连，UDP 数据断流表现为「卡」。
-- **固件新增原子命令 `wifi set ssid|pass|ip|port|batch|enable`**：6 项一条收齐
-  再应用，只调用一次配置逻辑；改凭据时先 `esp_wifi_disconnect()`、等
-  `WIFI_EVENT_STA_DISCONNECTED` 后再 `set_config`，彻底避开 connecting 冲突；
-  仅改 IP / 端口 / 帧数时完全不碰 Wi-Fi 驱动（交给 TX 任务按 `s_cfg_gen` 更新）。
-- **界面 Wi-Fi 区只留「下发到设备（免烧写）」一个按钮**：删掉「从设备读取」；
-  `_push_wifi` 改为一条 `wifi set` 原子命令，回读值自动回填表单。
-- 固件已在 WSL 用 ESP-IDF v5.4.5 `idf.py build` 编译通过。
+- **Root cause**: v2.3.0 sent six `wifi` commands in a row. The first put Wi-Fi into *connecting*;
+  the rest called `esp_wifi_set_config()` and were rejected
+  (`ESP_ERR_WIFI_STATE: state is connecting, cannot set config`). SSID / password were never stored,
+  the board kept reconnecting, and UDP looked "laggy".
+- **New atomic firmware command `wifi set ssid|pass|ip|port|batch|enable`**: all six values arrive
+  together and are applied once. Credential changes call `esp_wifi_disconnect()` first and wait for
+  `WIFI_EVENT_STA_DISCONNECTED` before `set_config`, avoiding the state conflict entirely. Changing
+  only IP / port / frames never touches the Wi-Fi driver (the TX task picks it up via `s_cfg_gen`).
+- **One button in the Wi-Fi area**: "read from device" removed; `_push_wifi` now issues the single
+  atomic command and fills the form from the echo.
+- Built clean with ESP-IDF v5.4.5 in WSL.
 
 ### 2.3.0 — 2026-12-12
 
-Wi-Fi UDP 参数改成在线下发，和采样率 / 量程同一套机制（MINOR）。
+Wi-Fi UDP parameters became configurable online, through the same mechanism as sample rate and range
+(MINOR).
 
-- **固件新增 `wifi` 串口命令**：`wifi ssid/pass/ip/port/batch/enable` 逐项设置，
-  `wifi`（或 `cfg`）回显里多一行 `WIFI en=... ssid=... ip=... port=... batch=... conn=...`。
-  所有 Wi-Fi 参数和 ODR / 量程一起存进 NVS（`imu_cfg` 命名空间），下发后立即生效、
-  断电重启保留。
-- **`wifi_udp.c` 支持运行时重配**：改 IP / 端口 / 帧数不用重建任务；改 SSID / 密码
-  会自动重连。`sdkconfig` 里的 Wi-Fi 值降级为开机默认值。
-- **首次仍需烧写一次新版固件**，把 Wi-Fi 代码和 `wifi` 命令编进去（此前
-  `CONFIG_IMU_WIFI_ENABLE` 未开启，固件里根本没有这段）；烧过这一次后，
-  SSID / 密码 / 目标 IP / 端口 / 每包帧数都能免烧写在线改。
-- **界面 Wi-Fi 区新增「下发到设备（免烧写）」「从设备读取」**，走「在线配置」
-  的串口连接；连接设备时自动回读 Wi-Fi 值回填表单。「写入 sdkconfig」保留为
-  编译期默认值入口。
-- 固件已在 WSL 用 ESP-IDF v5.4.5 `idf.py build` 编译通过。
+- **New firmware `wifi` command**: `wifi ssid/pass/ip/port/batch/enable` set individual fields, and
+  the `wifi` / `cfg` reply gained
+  `WIFI en=... ssid=... ip=... port=... batch=... conn=...`. All Wi-Fi settings are stored with
+  ODR / ranges in NVS (`imu_cfg`), effective immediately and persistent across power cycles.
+- **`wifi_udp.c` supports runtime reconfiguration**: changing IP / port / frames does not rebuild the
+  task; changing SSID / password reconnects. The values in `sdkconfig` became boot defaults.
+- **The first flash is still required** so the Wi-Fi code and the `wifi` command exist
+  (`CONFIG_IMU_WIFI_ENABLE` had never been enabled). After that, SSID / password / IP / port /
+  frames per packet are all editable online.
+- **UI**: the Wi-Fi area gained "send to device (no reflash)" and "read from device", sharing the
+  online-config serial connection; the form fills itself on connect. "Write sdkconfig" remains as the
+  compile-time default entry.
 
 ### 2.2.2 — 2026-12-12
 
-修复 2.2.1 引入的采集崩溃（PATCH）。
+Fixed the capture crash introduced in 2.2.1 (PATCH).
 
-- **修复「串口采集中断: name 'flags' is not defined」**。2.2.1 改丢帧统计时，
-  `_sink` 的循环变量已改名为 `_flags`，但循环体里还留了一行用旧变量 `flags`
-  累加丢帧的残留代码。任何一帧数据进来都会触发 `NameError`，采集线程被
-  `except` 捕获后弹窗报错并停止——也就是点「开始采集」立刻弹窗、收不到任何
-  数据。已删除该残留行；正确的丢帧统计（按包头时间戳断档算出的 `drops` 参数）
-  在循环外单独累加，不受影响。
+- **"Serial capture aborted: name 'flags' is not defined"**. While reworking drop statistics in 2.2.1
+  the loop variable in `_sink` was renamed to `_flags`, but one leftover line still added drops using
+  the old `flags` name. The first incoming frame raised `NameError`, the capture thread was caught by
+  `except` and stopped — so "start capture" immediately popped an error and no data arrived. The
+  leftover line is gone; the correct drop counter (derived from header timestamp gaps) accumulates
+  outside the loop and is unaffected.
 
 ### 2.2.1 — 2026-12-11
 
-修两个会让「界面看着正常、其实数据不对」的问题（PATCH）。
+Two problems that made the UI look fine while the data was wrong (PATCH).
 
-- **批量包的丢帧统计修好了**。批量包协议里没有序号字段，主机是自己给样本
-  连续编号的，所以原来那套「靠序号跳变数丢帧」对批量包**永远是 0**——
-  固件真丢了帧，界面上也看不出来。现在改用包头时间戳的连续性判断：下一个
-  包的 `t0` 应该等于上一个包的 `t0 + count × period`，多出来的间隔按
-  `period` 折算成丢帧数。三种情况不误报：设备重启时间戳归零、中途改 ODR、
-  断档超过单包上限。
-- **串口采集线程不再静默死亡**。`ImuSerialSource.run()` 原来只有
-  `try/finally` 没有 `except`，COM 口被抢、设备复位、读超时都会让线程直接
-  退出，句柄在 `finally` 里关掉，界面却还显示「采集中」，帧率就一直卡在 0
-  且不报错。现在会记录原因，界面弹窗并自动停止。
-- **设备配置页去掉重复控件**。「IMU / 采样（编译期默认值）」里删掉了采样率
-  和两个量程——它们已经归「在线配置」管，在那里改 `sdkconfig` 根本不会生效
-  （固件开机优先读 NVS），只会让人以为改过了。「写入 sdkconfig」也不再写这
-  三项，保持文件原值。这一块现在只留芯片型号、SPI 时钟、INT1 GPIO，标题改为
-  「硬件（编译期：改完要在 WSL 手动烧写）」。
+- **Drop statistics for batch packets fixed.** The batch protocol has no sequence field; the host
+  numbers samples itself, so the old "count sequence jumps" logic was **always 0** for batch packets
+  and real firmware drops were invisible. It now uses header timestamp continuity: the next packet's
+  `t0` should equal the previous `t0 + count × period`, and any surplus interval is converted into a
+  drop count. Three cases are excluded to avoid false positives: device reboot (timestamps restart at
+  zero), an ODR change mid-stream, and gaps beyond the per-packet limit.
+- **The serial capture thread no longer dies silently.** `ImuSerialSource.run()` had `try/finally` but
+  no `except`, so a stolen port, a device reset or a read timeout ended the thread while the UI still
+  said "capturing" with the frame rate stuck at 0 and no error. It now records the reason, shows it
+  and stops.
+- **Duplicate controls removed from the device tab.** Sample rate and the two ranges were deleted from
+  "IMU / sampling (compile-time defaults)" — they belong to the online configuration, and editing
+  `sdkconfig` there never took effect (the firmware reads NVS at boot). "Write sdkconfig" no longer
+  writes those three keys either. The section keeps chip, SPI clock and INT1 GPIO and is now titled
+  "Hardware (compile time: requires a manual flash in WSL)".
 
 ### 2.2.0 — 2026-12-11
 
-改参数不再需要重新烧写（MINOR：新增在线配置能力，界面多一个功能区）。
+Changing parameters no longer needs a reflash (MINOR: new online configuration capability).
 
-**固件侧（`VIBRATION_ANALYZER`）**
+**Firmware**
 
-- **运行时重配接口**：`lsm6ds_apply_config()` 直接改写 `CTRL1_XL` / `CTRL2_G`
-  并重设 FIFO 的 BDR，不重初始化 SPI、不重启。改前先把 FIFO 切到 BYPASS 冲掉
-  旧量程采到的样本，避免主机拿新系数去算旧数据。
-- **管线支持运行时改 ODR**：`imu_acq_task` 里的 `period_us` / `poll_ticks` 原是
-  `const`，改成每轮循环重读。新增 `data_pipeline_apply_config()`，先置
-  `s_reconfig` 让采集任务短暂停靠，再改寄存器。
-- **NVS 持久化 + `cfg` 命令**：新增 `cfg`（回读）、`cfg odr N`、`cfg accfs N`、
-  `cfg gyrfs N`、`cfg set <odr> <accfs> <gyrfs>`（一次改三个）、`cfg reset`。
-  参数存 NVS，断电不丢；`sdkconfig` 退化为出厂默认值。
-  回显固定为 `CFG odr=.. accfs=.. gyrfs=..`，便于界面从二进制流里抠出来。
+- **Runtime reconfiguration**: `lsm6ds_apply_config()` rewrites `CTRL1_XL` / `CTRL2_G` and resets the
+  FIFO BDR without re-initialising SPI or rebooting. The FIFO is switched to BYPASS first so samples
+  taken with the old range are discarded instead of being converted with the new scale factor.
+- **The pipeline accepts ODR changes at runtime**: `period_us` / `poll_ticks` in `imu_acq_task` were
+  `const` and are now re-read every iteration. New `data_pipeline_apply_config()` sets `s_reconfig` so
+  the acquisition task pauses briefly before the registers are touched.
+- **NVS persistence plus `cfg` commands**: `cfg` (read back), `cfg odr N`, `cfg accfs N`,
+  `cfg gyrfs N`, `cfg set <odr> <accfs> <gyrfs>` and `cfg reset`. Values live in NVS, `sdkconfig`
+  became the factory default. The reply format is fixed (`CFG odr=.. accfs=.. gyrfs=..`) so the host
+  can pick it out of the binary stream.
 
-**界面侧（波形分析器）**
+**Host**
 
-- **支持 A55A 批量包**：固件「Bulk transmission」把 USB 实时流改成了
-  16 字节头 + N×12 字节样本的紧凑包，界面原来只认 32 字节 `AA55` 帧，解不出
-  任何数据。新增 `imu_parse_stream()`，批量包和旧帧都能解，串口源改用它；
-  批量包无 CRC，改用 `count` / `period` 合理性识别假帧头。
-- **设备配置页新增「在线配置」区**：选串口 → 连接 → 读设备实际配置 → 下发，
-  立即生效并存入设备 NVS。全程不碰 WSL、不烧写。连接时若板子被 WSL 占用会
-  自动 `usbipd detach`。
-- **实时页启动前跟固件核对量程**：`_sync_from_device()` 先发 `cfg` 拿设备真正
-  生效的 ODR / 量程再开始采集，避免在线改过量程后波形仍按旧系数换算。
-- **停止采集后释放串口**：串口 worker 原先不挂在 `source` 上，停止采集后仍占着
-  COM 口，设备配置页连不上、`usbipd attach` 也会失败。现在 `_stop()` 一并收掉。
-- **离开设备配置页自动断开**：避免切个标签页就把串口占住。
-- **移除界面上的构建 / 烧写按钮**：烧写要占着串口、还要在 WSL 和 Windows 之间
-  来回搬，日常调参用不上。`sdkconfig` 仍可在界面上读写，真要烧写时在 WSL 里
-  手动 `idf.py flash`（说明文档已同步）。日志框保留，改显示在线配置的读写结果。
+- **A55A batch packets supported**: the firmware's "Bulk transmission" mode turned the USB stream into
+  16-byte header + N×12-byte samples, while the host only understood 32-byte `AA55` frames and decoded
+  nothing. New `imu_parse_stream()` handles both; batch packets have no CRC, so plausible
+  `count` / `period` values are used to reject false headers.
+- **New "online configuration" area on the device tab**: pick port → connect → read the device's
+  actual settings → send; effective immediately, stored in device NVS, no WSL and no flashing. If the
+  board is held by WSL, connect detaches it automatically.
+- **The live tab reconciles ranges with the firmware first**: `_sync_from_device()` sends `cfg` and
+  uses the device's real ODR / range before capture, so an online range change is not applied with the
+  old scale factor.
+- **The serial port is released on stop**: the worker was not attached to the source, so it kept the
+  port after stopping, which broke the device tab and `usbipd attach`. `_stop()` now tears it down.
+- **Leaving the device tab disconnects**, so switching tabs cannot hold the port.
+- **Build / flash buttons removed from the UI**: flashing holds the serial port and has to move it
+  between WSL and Windows, which day-to-day tuning does not need. `sdkconfig` is still readable and
+  writable; real flashing is a manual `idf.py flash` in WSL. The log box remains, now showing online
+  read/write results.
 
-注意：
+Notes:
 
-- 这版固件**需要手动烧写一次**（界面已无烧写按钮），`cfg` 命令才存在；
-  之后改参数就不再需要烧写了。
-- 旧固件没有 `cfg` 命令，界面会提示「没读到设备配置」。
+- This firmware **must be flashed once by hand** (the UI no longer flashes) for `cfg` to exist; after
+  that, parameter changes need no flashing.
+- Old firmware has no `cfg`, and the UI reports "no device configuration".
 
 ### 2.1.1 — 2026-12-11
 
-把界面和固件配置对齐（PATCH：修同步问题，不新增功能面）。
+Aligned the UI with the firmware's configuration (PATCH: synchronisation fixes only).
 
-修复：
+- **ODR dropdown missing the top steps**: the UI hard-coded `104–1666` while `encode_odr()` already
+  supported `3332 / 6664`. With 6664 in `sdkconfig` the read-only combobox showed blank, as if nothing
+  had been read. The candidate list is now `IMU_ODR_STEPS`, matching the driver one to one.
+- **Unknown ODR values no longer show blank**: `_load_config()` appends an unlisted value to the list
+  and selects it instead of losing it to `readonly`.
+- **The device tab read a single snapshot**: the panel is created lazily and called `_load_config()`
+  once, so later edits in WSL never appeared. It now re-reads quietly on every tab switch.
+- **The live tab did not track ODR / range**: `_preset_from_project()` ran once in `__init__`. It now
+  re-synchronises each time live mode is entered (while not capturing) and refreshes `_asc` / `_gsc`.
+- **Clearer invalid-ODR message**: it lists the hardware steps and states that the top step is 6664,
+  not 6667.
 
-- **ODR 下拉候选值缺高档位**：界面写死 `104~1666`，而固件 `encode_odr()` 已支持
-  `3332 / 6664`。用户在 WSL 里把 ODR 设成 6664 后，`readonly` 下拉框显示空白，
-  看着像「没读到」。现在候选值改为 `IMU_ODR_STEPS`，与驱动一一对应。
-- **读到未知 ODR 显示空白**：`_load_config()` 遇到不在候选里的值，临时追加进
-  values 再选中，不再因 `readonly` 丢显示。
-- **设备配置页只读一次快照**：面板惰性创建、只 `_load_config()` 一次，之后在
-  WSL 里改 `sdkconfig` 界面不刷新。现在每次切到该页都静默重读一遍。
-- **实时页 ODR / 量程不同步**：`_preset_from_project()` 只在面板 `__init__` 调过
-  一次。现在每次进实时模式（未采集时）重新同步，`_asc` / `_gsc` 换算系数一起更新。
-- **非法 ODR 提示含糊**：改成列出硬件档位，并明确「最高档是 6664，不是 6667」。
+Non-code notes:
 
-注意（非代码问题）：
-
-- LSM6DSO 最高档是 6.66 kHz，固件里认的整数是 **6664**。传 6667 会被
-  `encode_odr()` 判为 `-1`，初始化时报 `unsupported ODR 6667 Hz`。
-- 工程 `sdkconfig` 当前仍是 `CONFIG_IMU_ODR_HZ=416`；`IMU_INT1_GPIO` 已改为 `-1`
-  （本板没接 INT 线，走 FIFO 轮询），这是之前「只有 20 Hz」的根因。
+- The LSM6DSO tops out at 6.66 kHz, which the firmware represents as **6664**. Passing 6667 makes
+  `encode_odr()` return `-1` and initialisation fails with `unsupported ODR 6667 Hz`.
+- The project `sdkconfig` still used `CONFIG_IMU_ODR_HZ=416`; `IMU_INT1_GPIO` had been set to `-1`
+  (no INT line on this board, so FIFO polling) — that was the earlier "only 20 Hz" root cause.
 
 ### 2.1.0 — 2026-12-11
 
-修了一串「点开始采集没反应」「烧写打不开串口」的问题，并让串口在
-Windows ↔ WSL 之间自动切换（MINOR：新增自动切换行为）。
+Fixed a run of "start capture does nothing" and "flashing cannot open the port" issues, and let the
+serial port move automatically between Windows and WSL (MINOR: new automatic behaviour).
 
-修复：
-
-- **停止采集后不释放串口句柄**：`ImuSerialSource` 退出时没 `close()`，停止后
-  COM 口仍被本进程占着，`usbipd attach` 必然失败、烧写报
-  `Could not open /dev/ttyACM0`。现在线程退出时关句柄，`_stop()` 还会等线程
-  真正结束（最多 1.2 秒）。
-- **Windows 打开 COM 口不设 DCB**：`os.open("\\\\.\\COMx")` 之后波特率停在 9600。
-  补 `_setup_win_comm()`：写 DCB、`SetupComm(64K)`、读超时改成「有多少读多少」，
-  否则 `os.read` 会阻塞到读满缓冲区。
-- **USB 串口采集前不保证数据流已开**：固件里 `CONFIG_IMU_USB_STREAM_DEFAULT_ON`
-  默认是 n，此时串口能打开、能读，但一帧数据都没有。采集线程启动时先发一次
-  控制台命令 `stream usb on`（幂等，回显由解析器自动跳过）。
-- **`idf.py` 误报 `is currently active in the environment`**：那是拿 CMakeCache 的
-  `PYTHON` 和 `sys.executable` 做纯字符比对（不解析软链接）。EIM 的 shim 用
-  `python` 启动、缓存里却是 `python3` 就会误报并让你 `fullclean`。现在构建前
-  自动把缓存值对齐，不必再全量重编。
-
-新增：
-
-- **烧写时自动切换串口归属**：点「构建 + 烧写」前自动把 ESP32 从 Windows
-  `usbipd attach` 到 WSL，烧完自动 `detach` 回来，回到波形页即可直接采集。
-  点「构建」不碰串口。
+- **The serial handle was not released on stop**: `ImuSerialSource` exited without `close()`, so the
+  port stayed held and `usbipd attach` failed with `Could not open /dev/ttyACM0`. The thread now closes
+  the handle, and `_stop()` waits for it to really finish (1.2 s at most).
+- **Windows COM ports were opened without a DCB**: after `os.open("\\\\.\\COMx")` the baud rate stayed
+  at 9600. `_setup_win_comm()` now writes the DCB, calls `SetupComm(64K)` and sets a read timeout of
+  "whatever is available", otherwise `os.read` blocks until the buffer fills.
+- **USB capture did not guarantee the stream was on**: with `CONFIG_IMU_USB_STREAM_DEFAULT_ON=n` the
+  port opened and read fine but no frame ever arrived. The capture thread now sends `stream usb on`
+  first (idempotent; the parser skips the echo).
+- **`idf.py` false "is currently active in the environment"**: it compares the `PYTHON` value in
+  CMakeCache with `sys.executable` as plain text (no symlink resolution). EIM's shim starts with
+  `python` while the cache says `python3`, which triggers the error and a `fullclean` demand. The
+  cache is aligned before building now.
+- **New: automatic port hand-over when flashing.** "Build + flash" attaches the ESP32 from Windows to
+  WSL first and detaches it afterwards, so the waveform tab can capture straight away. "Build" alone
+  leaves the port alone.
 
 ### 2.0.0 — 2026-12-11
 
-新增（MAJOR：接了一个成体系的实时采集子系统 + 新增「设备配置」整页）：
+New (MAJOR: a whole live-acquisition subsystem plus a new "Device" tab):
 
-- **波形页内直接看实时波形**：工具栏加「实时采集」按钮，点了就在原来那页
-  原地切换成实时模式（不是另开窗口），再点一次或点页内「退出实时」回到
-  文件回放。六个轴各占**一个独立图框**（2 列 × 3 行），配色、字号、灰底
-  工具栏、底部缩放栏都沿用波形页那套，不另立风格。
-- **三种实时来源**：Wi-Fi UDP、USB 串口（ESP32-S3 原生 USB-CDC）、模拟数据
-  （没接设备时用来验证界面）。UDP 端口、串口、波特率、时间窗都能在页内改。
-- **协议按固件 1:1 复刻**：32 字节帧（`AA55` + seq + ts_us + gyro×3 + accel×3
-  + flags + CRC16-CCITT），字节流自动抠帧、丢帧按 seq 统计、CRC 错单独计数。
-- **量程换算跟着配置走**：±2/4/8/16 g、±250/500/1000/2000 °/s 各一套 LSB，
-  页内切换即时生效。
-- **每个图框标题带实时读数**：`min / max / 均值`，和文件回放页一个格式。
-- **底部当前值 + 统计**：六路瞬时值（AX…GZ）+ 帧率（对照设定 ODR）、累计帧数、
-  丢帧、CRC 错。
-- **存 CSV**：实时把原始 int16 与换算后的物理量一起落盘，14 列。
-- **新增「设备配置」标签页**：直接读写 WSL 工程
-  `\\wsl.localhost\Ubuntu\home\zxw122929\projects\VIBRATION_ANALYZER` 的
-  `sdkconfig`，能改芯片型号、采样率 ODR、加速度/陀螺量程、SPI 时钟、INT1 引脚、
-  Wi-Fi SSID/密码/目标 IP/端口/每包帧数、USB 自动推流、挂载点、刷盘阈值。
-  写入前自动备份、原子替换（`os.replace`），不会写坏配置。
-- **页内构建 / 烧写**：直接调 WSL 里的 ESP-IDF（EIM 的
-  `activate_idf_v5.4.5.sh`），「构建」「烧写」「构建 + 烧写」三个按钮，日志
-  实时回显到页内文本框。
+- **Live waveforms inside the waveform tab**: a "live capture" toolbar button switches that tab to
+  live mode in place (no extra window). Clicking again, or "exit live", returns to file playback. Each
+  axis gets **its own panel** (2 columns × 3 rows) with the same colours, fonts, grey toolbar and
+  bottom zoom bar as file playback.
+- **Three sources**: Wi-Fi UDP, USB serial (ESP32-S3 native USB-CDC) and demo data for checking the UI
+  without hardware. UDP port, serial port, baud rate and time window are editable in the tab.
+- **Protocol copied 1:1 from the firmware**: 32-byte frame (`AA55` + seq + ts_us + gyro×3 + accel×3 +
+  flags + CRC16-CCITT), with automatic framing, drop counting by sequence and separate CRC error
+  counting.
+- **Range conversion follows the configuration**: ±2/4/8/16 g and ±250/500/1000/2000 °/s each have
+  their own LSB table, switching takes effect immediately.
+- **Live readouts in every panel title**: `min / max / mean`, formatted like file playback.
+- **Bottom rows**: instantaneous values (AX…GZ), frame rate versus the configured ODR, total frames,
+  drops and CRC errors.
+- **CSV export**: raw int16 and converted values written together, 14 columns.
+- **New "Device" tab**: reads and writes the WSL project's
+  `\\wsl.localhost\Ubuntu\home\zxw122929\projects\VIBRATION_ANALYZER\sdkconfig` — chip, ODR, accel /
+  gyro range, SPI clock, INT1 pin, Wi-Fi SSID / password / target IP / port / frames per packet, USB
+  auto-stream, mount point and flush threshold. A backup is taken and the file replaced atomically
+  (`os.replace`).
+- **Build and flash from the tab**: calls ESP-IDF in WSL (EIM's `activate_idf_v5.4.5.sh`) with
+  "build", "flash" and "build + flash" buttons, logging into the tab's text box.
 
-修复：
+Fixed:
 
-- **采集线程读 tkinter 变量会崩**：`_sink` 原来在采集线程里读 `IntVar`，
-  跨线程取值抛 `RuntimeError: main thread is not in main loop`，采集线程
-  直接死掉（表现为一直 0 帧）。现在量程在主线程算成普通 float 存起来，
-  采集线程只读 float。
-- **实时页底部两行被挤成 0 高**：图框先 `pack(expand=True)` 把纵向空间吃光，
-  后面 pack 的「当前值」「统计」两行高度为 0。改成底部行先贴底、图框最后
-  pack，只吃剩余空间。
+- **The capture thread crashed reading Tk variables**: `_sink` read an `IntVar` from the capture
+  thread, which raises `RuntimeError: main thread is not in main loop` and killed the thread (0 frames
+  forever). Ranges are now converted to plain floats on the main thread and the thread only reads
+  floats.
+- **The two bottom rows of the live tab were squeezed to zero height**: the panels were packed with
+  `expand=True` first and consumed all vertical space. The bottom rows are packed first now and the
+  panels only take what is left.
 
 ### 1.0.4 — 2026-12-02
 
-修复（PATCH）：
+Fixed (PATCH):
 
-- **整排测点消失（Y=40）**：`PointLog` 建索引时只认 `=== POINT #N X= Y= ===`
-  分组头，没读记录头自己的 `X=/Y=`。文件末尾追加的重测记录块头写成
-  `--- 2026-11-30_13-46-19 X=145.000 Y=40.000 ... ---`（没有分组头），
-  于是全部继承了最后一个点的坐标——Y=40 整排、Y=75 部分点都被并进
-  (145,145)，偏移页只剩 16 点、该点块数虚高。现在逐块读记录头坐标，
-  缺了才回退分组头。
-- **同一点重复探测的坐标漂移**：同格探针会漂 0.1~1mm（实测 75.000 /
-  75.488 / 75.500 / 75.513 / 76.000），原来会额外冒出几个"点"，把热力图
-  撑出细碎列。现在按 1mm 容差归并到主网格值（点位间距 35mm，不会误并），
-  原始坐标仍记在 `x_raw/y_raw` 里。
-- **按测点重排后逐点读数的假设**：`load_point_all` 原来是「从第一块读到
-  最后一字节」，重排后同点的块在文件里可能隔开，会把别的点读进来；改为
-  逐块按 (offset, end) 读。
-- 结果：两份 pres_wave 合并 25 点（5×5）、3点中位 16/25 达标、无「样本不足」，
-  报告同步。
+- **A whole row of measuring points disappeared (Y=40)**: `PointLog` built its index from
+  `=== POINT #N X= Y= ===` group headers only and ignored the `X=` / `Y=` in record headers. Re-test
+  blocks appended at the end of a file use `--- 2026-11-30_13-46-19 X=145.000 Y=40.000 ... ---` with
+  no group header, so they inherited the last point's coordinates — the whole Y=40 row and part of
+  Y=75 collapsed into (145,145), leaving 16 points on the offset tab and inflating that point's block
+  count. Coordinates are now read per block header, falling back to the group header only when absent.
+- **Coordinate drift when probing the same point repeatedly**: the same cell drifts 0.1–1 mm
+  (`75.000 / 75.488 / 75.500 / 75.513 / 76.000`), which produced extra phantom "points" and thin
+  striping in the heat map. Values are now merged into the main grid value with a 1 mm tolerance
+  (points are 35 mm apart, so no false merges); the raw coordinates stay in `x_raw` / `y_raw`.
+- **Per-point reading assumed contiguity**: `load_point_all` read "from the first block to the last
+  byte"; after reordering, blocks of one point can be scattered through the file and other points got
+  pulled in. It now reads block by block using `(offset, end)`.
+- Result: two merged pres_wave files give 25 points (5×5), 16/25 pass with the 3-point median, no
+  "insufficient samples", and the report matches.
 
 ### 1.0.3 — 2026-12-02
 
-修复（PATCH）：
+Fixed (PATCH):
 
-- **热点图把不存在的坐标画成灰色「样本不足」**：网格按 X/Y 坐标笛卡尔积铺满，
-  没有测点的空洞格默认值是 -1，于是被画成灰色，看起来像多出了一批偏移点。
-  现在无测点格子留白（透明），只有「有测点但样本不足」才画灰。
-  实测两份日志 16 个点，Y=75 只有 X=145 一个点，其余 4 格不再显示。
-- **多选两个日志只算了一份（组数只有一半）**：通过文件关联启动、或「打开文件」
-  对话框打开时只取了第一个路径。现在启动参数接收多个文件、打开对话框支持多选，
-  都会走合并计算（同坐标数据首尾相接）。
-- 现象对照：单份 500 块/点 → 167 组；两份合并 1000 块/点 → 334 组。
+- **The heat map painted non-existent cells grey ("insufficient samples")**: the grid is the full
+  Cartesian product of X and Y, and empty cells defaulted to -1, so they looked like extra offset
+  points. Empty cells are now transparent; only "has a probe point but too few samples" is grey. With
+  the real logs (16 points, Y=75 having only X=145) the other four cells no longer appear.
+- **Selecting two logs only analysed one (half the groups)**: starting via file association or the
+  open dialog only took the first path. Startup now accepts multiple files and the dialog allows
+  multi-selection; both merge (same-coordinate data concatenated).
+- Reference: one file at 500 blocks/point → 167 groups; two merged at 1000 blocks/point → 334.
 
 ### 1.0.2 — 2026-11-29
 
-- 重新设计软件图标：示波器波形 + 达标热点网格，替换 PyInstaller 默认图标。
-- 桌面新增带新图标的快捷方式，程序窗口图标同步更新。
-- **软件正式更名为「波形分析器」**：窗口标题栏、exe 文件名、快捷方式、图标文件、
-  spec 全部统一为「波形分析器」，标题栏按用户要求不显示版本号（版本号仍为 1.0.2）。
-- 约定：每次更新打包后，替换桌面上的旧版本文件（旧版移入回收站，可还原）。
-- 类型：PATCH（仅外观资源，不改变功能行为）。
+- Redesigned the icon (oscilloscope trace plus a pass/fail heat grid), replacing the PyInstaller default.
+- A desktop shortcut with the new icon was added and the window icon updated.
+- **The program was renamed** to its product name across the title bar, binary name, shortcut, icon file
+  and spec; the title bar deliberately omits the version (which stays 1.0.2).
+- Convention: every new build replaces the previous one (the old file goes to the Recycle Bin, so it
+  can be restored).
+- Type: PATCH (appearance assets only).
 
 ### 1.0.1 — 2026-11-29
 
-修复（PATCH，纯 bug 修复）：
+Fixed (PATCH, bug fixes only):
 
-- **多文件合并 + 「3点取中位」下少量数据点被误标「样本不足」**：目录栏多选多个日志、
-  或打开文件夹一起算时，同一坐标的数据会首尾相接拼成一条长序列；其中某些点只出现在
-  单份日志里、原始探测仅 2~3 条，勾上「3点取中位」后被压成 1 组，旧判定把这 1 组当作
-  「样本不足」画成灰格、不计入达标率。现在这种情况回退按该点的原始探测值算极差/标准差
-  并正常判定，热点图格内标注「原始N块」、报告标注「（原始）」，只有真正 1 条探测的点
-  仍判样本不足。
-- 验证：两份真实日志（8050 块 / 30 点）勾选后样本不足从 14 点降为 0；另用 3 份合成日志
-  验证同坐标 4+5+3=12 条首尾拼接、「3点中位」一长条 4 组连续、多点一起判定。
+- **Merged files plus "median of 3" could mark a few points "insufficient samples"**: when several logs
+  are merged, data of one coordinate is concatenated into one long series; some points appear in only
+  one file with 2–3 raw probes, which the 3-point median collapsed into a single group that the old
+  check rejected — grey cell, excluded from the pass rate. Such points now fall back to the raw probe
+  values for range / standard deviation and are judged normally, with the cell annotated "raw N blocks"
+  and the report "(raw)". Only points with a single genuine probe remain "insufficient".
+- Verified: with two real logs (8050 blocks / 30 points) the insufficient count dropped from 14 to 0;
+  three synthetic logs confirmed 4+5+3=12 concatenated probes, four consecutive groups under the
+  3-point median, and correct multi-point evaluation.
 
 ### 1.0.0 — 2026-11-29
 
-首个按语义化版本发布的正式版，基线为旧 V57.7。
+First semantic-versioned release, based on the old V57.7.
 
-修复：
+Fixed:
 
-- 探点达标图配色整体错位：达标被画成灰色、不达标被画成绿色、无数据被画成红色。现在灰=样本不足、红=不达标、绿=达标，色标三段标注。
-- 只采到 1 个值的点（原始 1 块，或「3点取中位」只剩 1 组）原来恒判「达标」，现标为**样本不足**，不计入达标率。
-- 勾「3点取中位」后，探点图格内计数原来仍写「N块」，现按当前口径显示「N组」。
-- 全部视图下，末尾大量窄测点的坐标标签重叠成糊字，现按图面间距自动跳过会撞车的标签。
+- **The probe pass/fail plot had its colours shifted**: pass was grey, fail green, no-data red. Now grey
+  = insufficient samples, red = fail, green = pass, with a three-segment legend.
+- Points with a single value (one raw block, or one group after the median) used to count as a pass;
+  they are now **insufficient samples** and excluded from the pass rate.
+- With "median of 3 points" enabled, cell counts said "N blocks"; they now follow the active rule
+  ("N groups").
+- In the all-points view, labels of many narrow points at the end overlapped into a blur; labels that
+  would collide are now skipped based on plot spacing.
 
-其它：
+Other:
 
-- 版本号改为语义化版本，窗口标题显示 `v1.0.0`；此前标题里写死的 `V56.6` 一并去掉。
+- Version numbers became semantic, the title bar shows `v1.0.0`, and the hard-coded `V56.6` is gone.
