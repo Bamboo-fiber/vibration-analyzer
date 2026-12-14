@@ -80,7 +80,7 @@ def count_widgets(w):
 def main():
     print("[1] 导入上位机模块")
     from klippy import app as app_mod
-    from klippy import klippy as entry
+    from klippy import main as entry
     from klippy.config import APP_VERSION
     from klippy.dsp.filters import filter_chain
     from klippy.dsp.metrics import energy_envelope

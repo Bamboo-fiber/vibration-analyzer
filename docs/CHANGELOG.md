@@ -29,6 +29,20 @@
 
 ## 记录
 
+### 2.3.8 — 2026-12-14
+
+入口文件改名，纯改名，行为零改动，固件无需重烧。
+
+- `klippy/klippy.py` → `klippy/main.py`。包名与模块名同名（`klippy.klippy`）
+  读起来是「包.包」，改名后：目录名表示身份（上位机），文件名表示角色（入口）。
+- 启动命令：`python klippy/main.py [日志|文件夹]` 或 `python -m klippy.main`。
+- `波形分析器.spec` 的 Analysis 入口、`tests/smoke.py` 的导入同步更新。
+- `klippy/app.py` 从 372 行减到 41 行：删掉 250 行已无人使用的再导出导入块，
+  只留窗口拼装（三个 Mixin + `AnalyzerWindow` + `open_viewer`）。
+- `klippy/pages/__init__.py`、README 加「页签 ↔ 文件」对照表，一眼看出哪页在哪个文件。
+
+验证：冒烟测试全过（11 页签 / 9 图 / 21 轴 / 45 曲线），exe 三种启动方式正常。
+
 ### 2.3.7 — 2026-12-13
 
 目录与命名重构，参考 Klipper 的「klippy（上位机）+ firmware（下位机）」分法。

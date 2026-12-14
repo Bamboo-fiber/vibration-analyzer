@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""波形分析器 —— 上位机入口（对应 Klipper 的 klippy/klippy.py）。
+"""波形分析器 —— 上位机入口（角色等价 Klipper 的 klippy/klippy.py）。
 
 它是整个上位机唯一被双击 / 被打包成 exe 的文件，只负责三件事：
     · 解析命令行（拖入的日志文件、文件夹）
@@ -11,21 +11,22 @@
 
 用法::
 
-    python klippy/klippy.py [日志文件|文件夹 ...]
-    python -m klippy.klippy [日志文件|文件夹 ...]
+    python klippy/main.py [日志文件|文件夹 ...]
+    python -m klippy.main [日志文件|文件夹 ...]
 """
 
 import os
 import sys
 
-# 直接按脚本运行时（python klippy/klippy.py），sys.path[0] 是 klippy/ 本身，
+# 直接按脚本运行时（python klippy/main.py），sys.path[0] 是 klippy/ 本身，
 # 里面没有 klippy 包，因此把仓库根补进去，包内导入才成立。
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import tkinter as tk
 
-from klippy.app import AnalyzerWindow, enable_dpi_awareness
+from klippy.app import AnalyzerWindow
+from klippy.ui.kit import enable_dpi_awareness
 from klippy.ui.mpl import prewarm_mpl
 
 

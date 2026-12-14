@@ -12,7 +12,7 @@ _cfg = io.open(os.path.join(ROOT, "klippy", "config.py"), encoding="utf-8").read
 APP_VERSION = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', _cfg, re.M).group(1)
 
 a = Analysis(
-    ["klippy/klippy.py"],
+    ["klippy/main.py"],
     pathex=[ROOT],
     binaries=[],
     datas=[],

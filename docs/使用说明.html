@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>波形分析器 · 使用说明 v2.3.7</title>
+<title>波形分析器 · 使用说明 v2.3.8</title>
 <style>
   :root{
     --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
@@ -152,7 +152,7 @@
 
 <nav>
   <div class="brand">波形分析器</div>
-  <div class="ver">使用说明 · v2.3.7</div>
+  <div class="ver">使用说明 · v2.3.8</div>
   <a href="#s1">一、这个软件是干什么的</a>
   <a href="#s2">二、主界面总览</a>
   <a href="#s2b" class="sub">标签页一览</a>
@@ -174,7 +174,7 @@
 <header class="doc">
   <h1>波形分析器 · 使用说明</h1>
   <div class="meta">
-    <span><b>适用版本</b> v2.3.7</span>
+    <span><b>适用版本</b> v2.3.8</span>
     <span><b>更新日期</b> 2026-12-11</span>
     <span><b>作者</b> 周晓伟</span>
   </div>
@@ -189,6 +189,10 @@
 <div class="box tip">
   <span class="t">启动方式</span>
   <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
+</div>
+<div class="box warn">
+  <span class="t">v2.3.8 的主要变化</span>
+  <p><b>入口文件改名 <code>main.py</code>。</b><code>klippy/klippy.py</code> 读起来像「包.包」，改成 <code>klippy/main.py</code>：<b>目录名管身份</b>（这是上位机那半边），<b>文件名管角色</b>（它是入口）。启动命令变成 <code>python klippy/main.py</code>，<code>python -m klippy.main</code> 同样可用。<b>纯改名，界面与数值不变，固件不用重烧。</b></p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.7 的主要变化</span>
@@ -566,7 +570,7 @@ usbipd detach --busid 1-4</code></pre>
 <table>
 <thead><tr><th style="width:280px">文件</th><th>用途</th></tr></thead>
 <tbody>
-<tr><td><code>klippy/klippy.py</code></td><td><b>上位机唯一入口</b>：解析命令行、开主窗口、进事件循环。打包成 exe 的就是它</td></tr>
+<tr><td><code>klippy/main.py</code></td><td><b>上位机唯一入口</b>：解析命令行、开主窗口、进事件循环。打包成 exe 的就是它</td></tr>
 <tr><td><code>klippy/app.py</code></td><td>主窗口 <code>AnalyzerWindow</code>：把波形 / 数据表 / 统计三页的 Mixin 与各面板拼起来</td></tr>
 <tr><td><code>klippy/config.py</code></td><td>版本号、配色、日志解析正则、协议常量——改版本只改这里</td></tr>
 <tr><td><code>klippy/dsp/</code></td><td>算法 11 个文件：基础处理、滤波、小波、频谱、工频抵消、应变判据、指标、网床拟合、拐点、探针特征、偏移</td></tr>
@@ -586,6 +590,16 @@ usbipd detach --busid 1-4</code></pre>
 </div>
 
 <h2 id="s9"><span class="num">九</span>版本更新记录</h2>
+
+<h3>v2.3.8 — 2026-12-14</h3>
+<p>入口文件改名（PATCH，纯改名，仅上位机改动，固件无需重烧）。</p>
+<ul>
+  <li><code>klippy/klippy.py</code> → <code>klippy/main.py</code>：包名与模块名不再同名，<code>klippy.klippy</code> 这种「包.包」写法消失。</li>
+  <li>不用先了解 Klipper 的命名习惯，看到 <code>main.py</code> 就知道是入口；Klipper 的对应关系保留在 README 的对照表与文件头注释里。</li>
+  <li>启动：<code>python klippy/main.py [日志|文件夹]</code> 或 <code>python -m klippy.main</code>；PyInstaller 入口、自检脚本同步。</li>
+  <li><code>klippy/app.py</code> 由 372 行减到 41 行：删掉 250 行已无人使用的再导出，只留窗口拼装。</li>
+  <li><code>klippy/pages/__init__.py</code> 与 README 增加「页签 ↔ 文件」对照表：11 个页签各对应一个 <code>pages/*.py</code>，实时采集嵌在波形页、代码在 <code>pages/live.py</code>。</li>
+</ul>
 
 <h3>v2.3.7 — 2026-12-13</h3>
 <p>目录与命名重构，按 Klipper 的上下位机分法重排（PATCH，纯搬家，仅上位机改动，固件无需重烧）。</p>
@@ -745,7 +759,7 @@ usbipd detach --busid 1-4</code></pre>
 <p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
 
 <footer>
-  波形分析器 v2.3.7 · 使用说明 · 周晓伟 · 2026-12-13
+  波形分析器 v2.3.8 · 使用说明 · 周晓伟 · 2026-12-13
 </footer>
 
 </main>

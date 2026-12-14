@@ -7,7 +7,7 @@
 
 包内结构：
 
-  klippy.py  唯一入口（python klippy/klippy.py）
+  main.py    唯一入口（python klippy/main.py）
   app.py     主窗口 AnalyzerWindow
   config.py  版本号、配色、正则、协议常量
   ui/        窗口框架、通用控件、格式化

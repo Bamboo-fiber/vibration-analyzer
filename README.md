@@ -13,13 +13,13 @@
 ```
 波形分析器/                     ← 仓库根（对应 ~/klipper）
 ├── klippy/                     ← 上位机：全部 Python 代码（= Klipper 的 klippy/）
-│   ├── klippy.py               ← 唯一入口（= klippy/klippy.py）
+│   ├── main.py                 ← 唯一入口（角色同 Klipper 的 klippy/klippy.py）
 │   ├── app.py                  ← 主窗口 AnalyzerWindow
 │   ├── config.py               ← 版本号、配色、正则、协议常量
 │   ├── dsp/                    ← 算法：滤波 / 频谱 / 小波 / 工频抵消 / 指标 / 网床 / 拐点 …
 │   ├── data/                   ← 日志解析：解析原语、5 个日志模型、加载与批量
 │   ├── imu/                    ← 设备对接：帧协议、串口 / UDP 数据源、参数下发
-│   ├── pages/                  ← 界面：每个页签一个文件
+│   ├── pages/                  ← 界面：每个页签一个文件（下面有对照表）
 │   └── ui/                     ← 窗口框架、通用控件、格式化、文案
 ├── firmware/                   ← 下位机（ESP32-S3）对接说明（= Klipper 的 src/）
 ├── scripts/                    ← 构建与发布：build.py / deploy.py
@@ -40,6 +40,25 @@
 | 串口 / UDP 采集、下发参数 | `klippy/imu/` |
 | 窗口框架、控件样式、文案 | `klippy/ui/` |
 | 版本号 | `klippy/config.py` 的 `APP_VERSION`（打包名自动跟着变） |
+
+### 页签 ↔ 文件对照（一个界面一个文件）
+
+| 页签 | 文件 | 类 |
+|---|---|---|
+| 波形 | `klippy/pages/wave.py` | `WavePageMixin` |
+| 数据表 | `klippy/pages/table.py` | `TablePageMixin` |
+| 统计 | `klippy/pages/stat.py` | `StatPageMixin` |
+| 计算 | `klippy/pages/calc.py` | `CalcPanel` |
+| 拐点 | `klippy/pages/knee.py` | `KneePanel` |
+| 频谱 | `klippy/pages/spectrum.py` | `SpectrumPanel` |
+| 时间 | `klippy/pages/timeline.py` | `TimePanel` |
+| 网床 | `klippy/pages/mesh.py` | `MeshPanel` |
+| 筛选 | `klippy/pages/filter.py` | `FilterPanel` |
+| 偏移 | `klippy/pages/bst.py` | `BstPanel` |
+| 设备配置 | `klippy/pages/device.py` | `ImuDevicePanel` |
+| 实时采集（嵌在「波形」页内） | `klippy/pages/live.py` | `ImuLivePanel` |
+
+前三个做成 Mixin（它们要读写主窗口的当前块、当前日志、画布、工具栏），在 `klippy/app.py` 里混入 `AnalyzerWindow`——那个文件只有 41 行，只拼装、不含功能代码。其余九页是独立 `tk.Frame` 子类，第一次切到该页才创建。窗口公共部分（工具栏、目录栏、查看栏、打开文件、刷新、导出）不属于任何一页，在 `klippy/ui/shell.py`。
 
 ---
 
@@ -99,8 +118,8 @@ SNR    = 撞击峰 / 噪声
 
 ```bash
 pip install numpy matplotlib
-python klippy/klippy.py                # 空窗口
-python klippy/klippy.py path/to.log    # 直接打开日志（文件、文件夹都可以拖进来）
+python klippy/main.py                  # 空窗口
+python klippy/main.py path/to.log      # 直接打开日志（文件、文件夹都可以拖进来）
 ```
 
 ### 打包 exe
@@ -151,6 +170,6 @@ python tests/smoke.py
 ## 为什么这么分（一句话版）
 
 - **上位机 / 下位机分开**：界面和算法改动频繁、可以随便重启；采样时序不能抖，必须留在 MCU 上。两边各自演进，只靠一份帧协议对接。
-- **入口只有一个**：以前 `deepseek_python_*.py` 和 `grid_viewer.py` 各有一份启动逻辑，改一处忘一处。现在只有 `klippy/klippy.py`。
+- **入口只有一个**：以前 `deepseek_python_*.py` 和 `grid_viewer.py` 各有一份启动逻辑，改一处忘一处。现在只有 `klippy/main.py`。
 - **一页一个文件**：原来 2 万行单文件，改一页要滚动几千行；现在按页签切分，Mixin 拼回同一个窗口，行为不变。
 - **版本号单一来源**：`klippy/config.py` 的 `APP_VERSION`——spec、exe 名、界面标题都从它来，避免「代码 2.3.7、exe 叫 2.3.5」。
