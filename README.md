@@ -122,7 +122,8 @@ python3 -m venv ~/.venvs/wave
 
 ```bash
 ~/.venvs/wave/bin/pip install pyinstaller
-python3 scripts/build.py            # 产物 dist/vibration-analyzer_v<版本>（Linux 可执行文件）
+source venv/bin/activate            # 激活环境
+# python3 scripts/build.py            # 产物 dist/vibration-analyzer_v<版本>（Linux 可执行文件）
 python3 scripts/build.py --clean    # 清 PyInstaller 缓存后重打
 python3 scripts/deploy.py           # 装到 ~/.local/bin/vibration-analyzer + 桌面项
 vibration-analyzer                  # 之后任意目录直接运行
