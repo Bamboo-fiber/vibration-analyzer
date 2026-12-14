@@ -8,7 +8,7 @@
 
 ## 工程结构：上位机 + 下位机
 
-跑在电脑上的叫**上位机**（`analyzer/`），跑在 ESP32 上的叫**下位机**（`firmware/`，源码在独立仓库）。上位机只负责界面、算法、日志解析和下发参数；采样时序、触发、滤波这些硬实时的事全在下位机。
+跑在电脑上的叫**上位机**（`analyzer/`），跑在 ESP32 上的叫**下位机**（`firmware/esp32/`）。上位机只负责界面、算法、日志解析和下发参数；采样时序、触发、滤波这些硬实时的事全在下位机。
 
 `analyzer` 就是产品名「波形分析器」的那一半，不借用任何第三方项目的目录命名。
 
@@ -23,7 +23,12 @@
 │   ├── imu/                   ← 设备对接：帧协议、串口 / UDP 数据源、参数下发
 │   ├── pages/                 ← 界面：每个页签一个文件（下面有对照表）
 │   └── ui/                    ← 窗口框架、通用控件、格式化、文案
-├── firmware/                  ← 下位机（ESP32-S3）对接说明
+├── firmware/                  ← 下位机
+│   ├── README.md              ← 下位机说明：版本、烧写、控制台命令、协议、坑
+│   └── esp32/                 ← ESP32-S3 固件源码（submodule，独立仓库）
+│       ├── main/              ← 入口、控制台命令、NVS、数据管线
+│       ├── components/        ← lsm6ds 驱动 / 传输 / 存储
+│       └── sdkconfig.defaults ← 出厂默认值
 ├── scripts/                   ← 构建与发布：build.py / deploy.py
 ├── tests/                     ← 自检：smoke.py
 ├── tools/                     ← 独立小工具：bst_zoft_viewer.py
@@ -153,11 +158,17 @@ python tests/smoke.py
 
 ## 配套固件
 
-实时采集与在线配置需要配合 [`VIBRATION_ANALYZER`](https://github.com/creality-shawn/Vibration_Analyzer) 固件（`runtime-config` 分支或更新）。
+实时采集与在线配置需要配合 [`VIBRATION_ANALYZER`](https://github.com/creality-shawn/Vibration_Analyzer) 固件（`runtime-config` 分支或更新）。它的源码就在本项目的 `firmware/esp32/`，是一个 **git submodule**。
 
 固件侧的一切——版本号与烧写命令、`cfg` / `wifi` 控制台命令、NVS 布局、USB 批量包与 UDP 帧格式、ODR/量程合法值、usbipd 与 INT 线这些坑——见 **[`firmware/README.md`](firmware/README.md)**。
 
 上位机只认兼容下限 `MIN_FW_VERSION = 2.3.3`：低于它才提示重烧，上位机单独升补丁版不会误报。
+
+### 为什么下位机是 submodule 而不是直接并进来
+
+固件有自己的 GitHub 仓库、自己的提交历史和上游改动，直接并进本仓库会丢掉这条线；用软链接又经不起 clone。submodule 两头都保住：一个目录里能看到、能一起改，但两个仓库各推各的。
+
+代价要认：**上位机仓库里记的是固件的一个 commit 指针**，所以改了固件之后，除了在 `firmware/esp32/` 里提交，还要回根目录 `git add firmware/esp32` 再提交一次——否则别人拉到的是旧固件。clone 时也要带 `--recurse-submodules`。三条日常命令写在 [`firmware/README.md`](firmware/README.md) 末尾。
 
 ---
 

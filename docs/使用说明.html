@@ -582,7 +582,7 @@ usbipd detach --busid 1-4</code></pre>
 <tr><td><code>analyzer/imu/</code></td><td>设备对接：帧协议、本机网络、串口 / UDP 数据源、设备参数</td></tr>
 <tr><td><code>analyzer/pages/</code></td><td>每个页签一个文件；波形 / 数据表 / 统计按 Mixin 拆开</td></tr>
 <tr><td><code>analyzer/ui/</code></td><td>窗口框架、通用控件、格式化、界面文案、matplotlib 延迟导入</td></tr>
-<tr><td><code>firmware/</code></td><td>下位机（ESP32-S3）对接说明：版本号、烧写、控制台命令、两条数据通道</td></tr>
+<tr><td><code>firmware/</code></td><td>下位机：<code>README.md</code> 是说明（版本号、烧写、控制台命令、两条数据通道），<code>esp32/</code> 是固件源码（git submodule，独立仓库、独立历史）</td></tr>
 <tr><td><code>scripts/</code></td><td><code>build.py</code> 打包 · <code>deploy.py</code> 发布到桌面（旧版进回收站）</td></tr>
 <tr><td><code>tests/smoke.py</code></td><td>冒烟自检：造日志 → 开窗口 → 11 页签逐个出图 → 算法抽查</td></tr>
 <tr><td><code>tools/bst_zoft_viewer.py</code></td><td>独立小工具：<code>bst_zoft=</code> 逐点曲线与取值分布</td></tr>

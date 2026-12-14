@@ -29,6 +29,20 @@
 
 ## 记录
 
+### 仓库结构 — 2026-12-14（未发版）
+
+上位机代码一行未改，exe 仍是 2.3.9；这一节只记仓库怎么放的。
+
+- 整个项目迁到 WSL：`~/projects/波形分析工具`。以后所有改动都在这里，
+  Windows 桌面那份不再维护。
+- 换行统一为 LF，新增 `.gitattributes`（`* text=auto eol=lf`，二进制单独标注）。
+  此前 Windows 上改过的文件一进 Linux 就显示「整个文件全变」，diff 不可读。
+- 下位机源码并入 `firmware/esp32/`，注册为 **git submodule**，指向
+  `creality-shawn/Vibration_Analyzer`。原来的 `~/projects/VIBRATION_ANALYZER`
+  已移入此处，旧路径不再存在。
+- 固件 `build/` 因工程路径变化重建（CMakeCache 里的绝对路径会失效），
+  重新 `idf.py build` 通过，产物 `build/esp32s3_imu_daq.bin` 正常。
+
 ### 2.3.9 — 2026-12-14
 
 包名去掉第三方项目的名字，纯改名，行为零改动，固件无需重烧。
