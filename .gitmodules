@@ -1,3 +1,0 @@
-[submodule "firmware/esp32"]
-	path = firmware/esp32
-	url = https://github.com/creality-shawn/Vibration_Analyzer.git
