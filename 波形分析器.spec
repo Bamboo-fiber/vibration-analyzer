@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 #
-# 打包配置只此一份：exe 名字里的版本号从 klippy/config.py 读，
+# 打包配置只此一份：exe 名字里的版本号从 analyzer/config.py 读，
 # 升版本只改那一个常量，不用再复制 spec。
 
 import io
@@ -8,11 +8,11 @@ import os
 import re
 
 ROOT = SPECPATH
-_cfg = io.open(os.path.join(ROOT, "klippy", "config.py"), encoding="utf-8").read()
+_cfg = io.open(os.path.join(ROOT, "analyzer", "config.py"), encoding="utf-8").read()
 APP_VERSION = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', _cfg, re.M).group(1)
 
 a = Analysis(
-    ["klippy/main.py"],
+    ["analyzer/main.py"],
     pathex=[ROOT],
     binaries=[],
     datas=[],

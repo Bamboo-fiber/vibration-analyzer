@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>波形分析器 · 使用说明 v2.3.8</title>
+<title>波形分析器 · 使用说明 v2.3.9</title>
 <style>
   :root{
     --bg:#ffffff; --bg-soft:#f7f8fa; --bg-code:#f4f5f7;
@@ -152,7 +152,7 @@
 
 <nav>
   <div class="brand">波形分析器</div>
-  <div class="ver">使用说明 · v2.3.8</div>
+  <div class="ver">使用说明 · v2.3.9</div>
   <a href="#s1">一、这个软件是干什么的</a>
   <a href="#s2">二、主界面总览</a>
   <a href="#s2b" class="sub">标签页一览</a>
@@ -174,7 +174,7 @@
 <header class="doc">
   <h1>波形分析器 · 使用说明</h1>
   <div class="meta">
-    <span><b>适用版本</b> v2.3.8</span>
+    <span><b>适用版本</b> v2.3.9</span>
     <span><b>更新日期</b> 2026-12-11</span>
     <span><b>作者</b> 周晓伟</span>
   </div>
@@ -191,16 +191,20 @@
   <p>双击 <code>波形分析器_v&lt;版本&gt;.exe</code>。也可以把 <code>.log</code> 文件、或整个文件夹直接拖到 exe 图标上。</p>
 </div>
 <div class="box warn">
+  <span class="t">v2.3.9 的主要变化</span>
+  <p><b>包名 <code>klippy/</code> 改成 <code>analyzer/</code>。</b>2.3.7 借用了 Klipper 的目录命名，但这个项目跟 Klipper 没有关系，目录里出现 <code>klippy/</code> 只会让人以为代码是从 Klipper 拿的。现在包名直接取产品名「波形分析器」的那一半：<code>analyzer/main.py</code>、<code>analyzer/pages/</code>、<code>analyzer/dsp/</code>。文档里「对应 Klipper 的…」这类说明一并删掉。<b>纯改名，界面与数值不变，固件不用重烧。</b></p>
+</div>
+<div class="box warn">
   <span class="t">v2.3.8 的主要变化</span>
-  <p><b>入口文件改名 <code>main.py</code>。</b><code>klippy/klippy.py</code> 读起来像「包.包」，改成 <code>klippy/main.py</code>：<b>目录名管身份</b>（这是上位机那半边），<b>文件名管角色</b>（它是入口）。启动命令变成 <code>python klippy/main.py</code>，<code>python -m klippy.main</code> 同样可用。<b>纯改名，界面与数值不变，固件不用重烧。</b></p>
+  <p><b>入口文件改名 <code>main.py</code>。</b><code>klippy/klippy.py</code> 读起来像「包.包」，改成 <code>klippy/main.py</code>：<b>目录名管身份</b>（这是上位机那半边），<b>文件名管角色</b>（它是入口）。启动命令变成 <code>python analyzer/main.py</code>，<code>python -m analyzer.main</code> 同样可用。<b>纯改名，界面与数值不变，固件不用重烧。</b></p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.7 的主要变化</span>
-  <p><b>目录按「上位机 / 下位机」两半重排，名字都改成能看懂的。</b>借 Klipper 的分法：跑在电脑上的 Python 全部收进 <code>klippy/</code>（入口 <code>klippy/klippy.py</code>、主窗口 <code>klippy/app.py</code>），跑在 ESP32 上的那半边对应 <code>firmware/</code>；构建、发布、自检、文档各归各位（<code>scripts/</code>、<code>tests/</code>、<code>docs/</code>）。原来那个随机名 <code>deepseek_python_20260921_909b14.py</code> 和已经名不副实的 <code>grid_viewer.py</code> 都消失了。<b>功能零改动，界面与数值与 2.3.6 完全一致，固件不用重烧。</b></p>
+  <p><b>目录按「上位机 / 下位机」两半重排，名字都改成能看懂的。</b>跑在电脑上的 Python 全部收进一个代码包（当时叫 <code>klippy/</code>，2.3.9 起改为 <code>analyzer/</code>；入口 <code>main.py</code>、主窗口 <code>app.py</code>），跑在 ESP32 上的那半边对应 <code>firmware/</code>；构建、发布、自检、文档各归各位（<code>scripts/</code>、<code>tests/</code>、<code>docs/</code>）。原来那个随机名 <code>deepseek_python_20260921_909b14.py</code> 和已经名不副实的 <code>grid_viewer.py</code> 都消失了。<b>功能零改动，界面与数值与 2.3.6 完全一致，固件不用重烧。</b></p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.6 的主要变化</span>
-  <p><b>代码拆成包，功能一点没变。</b>原来单个 2 万行的 <code>grid_viewer.py</code> 按界面页拆成了 <code>waveanalyzer/</code> 包（2.3.7 起改名 <code>klippy/</code>）：<code>dsp/</code> 放算法（滤波、频谱、指标、网床、拐点）、<code>data/</code> 放日志解析、<code>imu/</code> 放协议与串口/UDP 数据源、<code>pages/</code> 每个页签一个文件、<code>ui/</code> 放窗口框架与通用控件。以后改哪一页就只开那一个文件。<b>界面、数值、导出结果与 2.3.5 完全一致，固件不用重烧。</b></p>
+  <p><b>代码拆成包，功能一点没变。</b>原来单个 2 万行的 <code>grid_viewer.py</code> 按界面页拆成了 <code>waveanalyzer/</code> 包（2.3.7 起改名 <code>analyzer/</code>）：<code>dsp/</code> 放算法（滤波、频谱、指标、网床、拐点）、<code>data/</code> 放日志解析、<code>imu/</code> 放协议与串口/UDP 数据源、<code>pages/</code> 每个页签一个文件、<code>ui/</code> 放窗口框架与通用控件。以后改哪一页就只开那一个文件。<b>界面、数值、导出结果与 2.3.5 完全一致，固件不用重烧。</b></p>
 </div>
 <div class="box warn">
   <span class="t">v2.3.5 的主要变化</span>
@@ -570,20 +574,20 @@ usbipd detach --busid 1-4</code></pre>
 <table>
 <thead><tr><th style="width:280px">文件</th><th>用途</th></tr></thead>
 <tbody>
-<tr><td><code>klippy/main.py</code></td><td><b>上位机唯一入口</b>：解析命令行、开主窗口、进事件循环。打包成 exe 的就是它</td></tr>
-<tr><td><code>klippy/app.py</code></td><td>主窗口 <code>AnalyzerWindow</code>：把波形 / 数据表 / 统计三页的 Mixin 与各面板拼起来</td></tr>
-<tr><td><code>klippy/config.py</code></td><td>版本号、配色、日志解析正则、协议常量——改版本只改这里</td></tr>
-<tr><td><code>klippy/dsp/</code></td><td>算法 11 个文件：基础处理、滤波、小波、频谱、工频抵消、应变判据、指标、网床拟合、拐点、探针特征、偏移</td></tr>
-<tr><td><code>klippy/data/</code></td><td>日志解析：解析原语、5 个日志模型、加载与批量扫描</td></tr>
-<tr><td><code>klippy/imu/</code></td><td>设备对接：帧协议、本机网络、串口 / UDP 数据源、设备参数</td></tr>
-<tr><td><code>klippy/pages/</code></td><td>每个页签一个文件；波形 / 数据表 / 统计按 Mixin 拆开</td></tr>
-<tr><td><code>klippy/ui/</code></td><td>窗口框架、通用控件、格式化、界面文案、matplotlib 延迟导入</td></tr>
+<tr><td><code>analyzer/main.py</code></td><td><b>上位机唯一入口</b>：解析命令行、开主窗口、进事件循环。打包成 exe 的就是它</td></tr>
+<tr><td><code>analyzer/app.py</code></td><td>主窗口 <code>AnalyzerWindow</code>：把波形 / 数据表 / 统计三页的 Mixin 与各面板拼起来</td></tr>
+<tr><td><code>analyzer/config.py</code></td><td>版本号、配色、日志解析正则、协议常量——改版本只改这里</td></tr>
+<tr><td><code>analyzer/dsp/</code></td><td>算法 11 个文件：基础处理、滤波、小波、频谱、工频抵消、应变判据、指标、网床拟合、拐点、探针特征、偏移</td></tr>
+<tr><td><code>analyzer/data/</code></td><td>日志解析：解析原语、5 个日志模型、加载与批量扫描</td></tr>
+<tr><td><code>analyzer/imu/</code></td><td>设备对接：帧协议、本机网络、串口 / UDP 数据源、设备参数</td></tr>
+<tr><td><code>analyzer/pages/</code></td><td>每个页签一个文件；波形 / 数据表 / 统计按 Mixin 拆开</td></tr>
+<tr><td><code>analyzer/ui/</code></td><td>窗口框架、通用控件、格式化、界面文案、matplotlib 延迟导入</td></tr>
 <tr><td><code>firmware/</code></td><td>下位机（ESP32-S3）对接说明：版本号、烧写、控制台命令、两条数据通道</td></tr>
 <tr><td><code>scripts/</code></td><td><code>build.py</code> 打包 · <code>deploy.py</code> 发布到桌面（旧版进回收站）</td></tr>
 <tr><td><code>tests/smoke.py</code></td><td>冒烟自检：造日志 → 开窗口 → 11 页签逐个出图 → 算法抽查</td></tr>
 <tr><td><code>tools/bst_zoft_viewer.py</code></td><td>独立小工具：<code>bst_zoft=</code> 逐点曲线与取值分布</td></tr>
 <tr><td><code>docs/</code></td><td>本文件 + <code>CHANGELOG.md</code></td></tr>
-<tr><td><code>波形分析器.spec</code></td><td>唯一打包配置，exe 名里的版本号从 <code>klippy/config.py</code> 读</td></tr>
+<tr><td><code>波形分析器.spec</code></td><td>唯一打包配置，exe 名里的版本号从 <code>analyzer/config.py</code> 读</td></tr>
 <tr><td><code>波形分析器.ico</code></td><td>程序图标</td></tr>
 </tbody>
 </table>
@@ -591,24 +595,33 @@ usbipd detach --busid 1-4</code></pre>
 
 <h2 id="s9"><span class="num">九</span>版本更新记录</h2>
 
+<h3>v2.3.9 — 2026-12-14</h3>
+<p>包名去掉第三方项目的名字（PATCH，纯改名，仅上位机改动，固件无需重烧）。</p>
+<ul>
+  <li><code>klippy/</code> → <code>analyzer/</code>：本项目与 Klipper 无关，目录名改为取产品名「波形分析器」的那一半。</li>
+  <li>全部导入、<code>波形分析器.spec</code> 入口 <code>analyzer/main.py</code>、<code>tests/smoke.py</code> 同步；启动仍是 <code>python analyzer/main.py</code> 或 <code>python -m analyzer.main</code>。</li>
+  <li>README、使用说明、<code>firmware/README.md</code>、包内文件头注释里「对应 Klipper 的 …」全部删除，只讲本项目自己的上位机 / 下位机划分。</li>
+  <li>验证：冒烟测试全过（11 页签 / 9 图 / 21 轴 / 45 曲线），exe 无参、带日志、带文件夹三种启动正常。</li>
+</ul>
+
 <h3>v2.3.8 — 2026-12-14</h3>
 <p>入口文件改名（PATCH，纯改名，仅上位机改动，固件无需重烧）。</p>
 <ul>
   <li><code>klippy/klippy.py</code> → <code>klippy/main.py</code>：包名与模块名不再同名，<code>klippy.klippy</code> 这种「包.包」写法消失。</li>
-  <li>不用先了解 Klipper 的命名习惯，看到 <code>main.py</code> 就知道是入口；Klipper 的对应关系保留在 README 的对照表与文件头注释里。</li>
+  <li>看到 <code>main.py</code> 就知道是入口，不必先了解任何第三方项目的目录习惯；spec 与自检脚本同步。</li>
   <li>启动：<code>python klippy/main.py [日志|文件夹]</code> 或 <code>python -m klippy.main</code>；PyInstaller 入口、自检脚本同步。</li>
-  <li><code>klippy/app.py</code> 由 372 行减到 41 行：删掉 250 行已无人使用的再导出，只留窗口拼装。</li>
-  <li><code>klippy/pages/__init__.py</code> 与 README 增加「页签 ↔ 文件」对照表：11 个页签各对应一个 <code>pages/*.py</code>，实时采集嵌在波形页、代码在 <code>pages/live.py</code>。</li>
+  <li><code>analyzer/app.py</code> 由 372 行减到 41 行：删掉 250 行已无人使用的再导出，只留窗口拼装。</li>
+  <li><code>analyzer/pages/__init__.py</code> 与 README 增加「页签 ↔ 文件」对照表：11 个页签各对应一个 <code>pages/*.py</code>，实时采集嵌在波形页、代码在 <code>pages/live.py</code>。</li>
 </ul>
 
 <h3>v2.3.7 — 2026-12-13</h3>
-<p>目录与命名重构，按 Klipper 的上下位机分法重排（PATCH，纯搬家，仅上位机改动，固件无需重烧）。</p>
+<p>目录与命名重构，按上位机 / 下位机两半重排（PATCH，纯搬家，仅上位机改动，固件无需重烧）。</p>
 <ul>
   <li>上位机全部代码收进 <code>klippy/</code>；入口 <code>klippy/klippy.py</code> 兼作 <code>python -m klippy.klippy</code>。</li>
-  <li><code>grid_viewer.py</code> 改名 <code>klippy/app.py</code>，主窗口类 <code>GridViewerWindow</code> 改名 <code>AnalyzerWindow</code>（它早就不是「网格日志查看器」了）。</li>
+  <li><code>grid_viewer.py</code> 改名 <code>analyzer/app.py</code>，主窗口类 <code>GridViewerWindow</code> 改名 <code>AnalyzerWindow</code>（它早就不是「网格日志查看器」了）。</li>
   <li><code>deepseek_python_20260921_909b14.py</code>（随机名启动器）删除，它的功能并入 <code>klippy/klippy.py</code>；两处重复的启动逻辑合成一处。</li>
   <li>下位机说明 <code>firmware/README.md</code>；构建 <code>scripts/build.py</code>、发布 <code>scripts/deploy.py</code>、自检 <code>tests/smoke.py</code>；文档收进 <code>docs/</code>。</li>
-  <li>9 份历史 <code>.spec</code> 合并为 1 份 <code>波形分析器.spec</code>，版本号自动读自 <code>klippy/config.py</code>，升版不用再复制文件。</li>
+  <li>9 份历史 <code>.spec</code> 合并为 1 份 <code>波形分析器.spec</code>，版本号自动读自 <code>analyzer/config.py</code>，升版不用再复制文件。</li>
   <li>验证：<code>tests/smoke.py</code> 全过（11 页签、9 张图、21 个坐标轴、45 条曲线），打包产物启动正常。</li>
 </ul>
 
@@ -759,7 +772,7 @@ usbipd detach --busid 1-4</code></pre>
 <p>见工程目录下的 <code>CHANGELOG.md</code>。</p>
 
 <footer>
-  波形分析器 v2.3.8 · 使用说明 · 周晓伟 · 2026-12-13
+  波形分析器 v2.3.9 · 使用说明 · 周晓伟 · 2026-12-13
 </footer>
 
 </main>

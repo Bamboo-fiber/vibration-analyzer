@@ -79,13 +79,13 @@ def count_widgets(w):
 
 def main():
     print("[1] 导入上位机模块")
-    from klippy import app as app_mod
-    from klippy import main as entry
-    from klippy.config import APP_VERSION
-    from klippy.dsp.filters import filter_chain
-    from klippy.dsp.metrics import energy_envelope
-    from klippy.dsp.strain import strain_gate
-    from klippy.data.loader import load_log
+    from analyzer import app as app_mod
+    from analyzer import main as entry
+    from analyzer.config import APP_VERSION
+    from analyzer.dsp.filters import filter_chain
+    from analyzer.dsp.metrics import energy_envelope
+    from analyzer.dsp.strain import strain_gate
+    from analyzer.data.loader import load_log
     check("入口 main 可调用", lambda: callable(entry.main) and "main")
     check("主窗口类", lambda: app_mod.AnalyzerWindow.__name__)
     check("版本号", lambda: APP_VERSION)

@@ -2,7 +2,7 @@
 
 ## 版本号规则（语义化版本 SemVer 2.0.0）
 
-格式 `MAJOR.MINOR.PATCH`，写在 `grid_viewer.py` 的 `APP_VERSION` 里。窗口标题只显示「波形分析器」，不带版本号。
+格式 `MAJOR.MINOR.PATCH`，写在 `analyzer/config.py` 的 `APP_VERSION` 里。窗口标题只显示「波形分析器」，不带版本号。
 
 | 段 | 什么时候 +1 | 例子 |
 |---|---|---|
@@ -29,27 +29,40 @@
 
 ## 记录
 
+### 2.3.9 — 2026-12-14
+
+包名去掉第三方项目的名字，纯改名，行为零改动，固件无需重烧。
+
+- `klippy/` → `analyzer/`。2.3.7 借用了 Klipper 的目录命名，但本项目与 Klipper
+  没有任何关系；现在包名取产品名「波形分析器」的那一半。
+- 导入、`波形分析器.spec` 入口、`tests/smoke.py` 同步；启动仍为
+  `python analyzer/main.py [日志|文件夹]` 或 `python -m analyzer.main`。
+- README、使用说明、`firmware/README.md`、包内文件头注释中
+  「对应 Klipper 的 …」全部删除，只描述本项目自己的上位机 / 下位机划分。
+
+验证：冒烟测试全过（11 页签 / 9 图 / 21 轴 / 45 曲线），exe 三种启动方式正常。
+
 ### 2.3.8 — 2026-12-14
 
 入口文件改名，纯改名，行为零改动，固件无需重烧。
 
 - `klippy/klippy.py` → `klippy/main.py`。包名与模块名同名（`klippy.klippy`）
   读起来是「包.包」，改名后：目录名表示身份（上位机），文件名表示角色（入口）。
-- 启动命令：`python klippy/main.py [日志|文件夹]` 或 `python -m klippy.main`。
+- 启动命令：`python analyzer/main.py [日志|文件夹]` 或 `python -m analyzer.main`。
 - `波形分析器.spec` 的 Analysis 入口、`tests/smoke.py` 的导入同步更新。
-- `klippy/app.py` 从 372 行减到 41 行：删掉 250 行已无人使用的再导出导入块，
+- `analyzer/app.py` 从 372 行减到 41 行：删掉 250 行已无人使用的再导出导入块，
   只留窗口拼装（三个 Mixin + `AnalyzerWindow` + `open_viewer`）。
-- `klippy/pages/__init__.py`、README 加「页签 ↔ 文件」对照表，一眼看出哪页在哪个文件。
+- `analyzer/pages/__init__.py`、README 加「页签 ↔ 文件」对照表，一眼看出哪页在哪个文件。
 
 验证：冒烟测试全过（11 页签 / 9 图 / 21 轴 / 45 曲线），exe 三种启动方式正常。
 
 ### 2.3.7 — 2026-12-13
 
-目录与命名重构，参考 Klipper 的「klippy（上位机）+ firmware（下位机）」分法。
+目录与命名重构，按上位机 / 下位机两半重排。
 纯搬家，行为零改动，固件无需重烧。
 
 - 新增 `klippy/` 包，`waveanalyzer/` 整体改名迁入；入口 `klippy/klippy.py`。
-- `grid_viewer.py` → `klippy/app.py`；`GridViewerWindow` → `AnalyzerWindow`。
+- `grid_viewer.py` → `analyzer/app.py`；`GridViewerWindow` → `AnalyzerWindow`。
 - 删除 `deepseek_python_20260921_909b14.py`，其启动逻辑并入 `klippy/klippy.py`
   （原来两处各有一份启动代码，现统一为一处，多文件拖入也支持）。
 - `firmware/README.md`：下位机版本、烧写、命令、协议、已知坑。

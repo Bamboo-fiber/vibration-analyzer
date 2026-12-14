@@ -16,7 +16,7 @@ DESKTOP = os.path.join(os.path.expanduser("~"), "Desktop")
 
 
 def app_version():
-    src = open(os.path.join(ROOT, "klippy", "config.py"), encoding="utf-8").read()
+    src = open(os.path.join(ROOT, "analyzer", "config.py"), encoding="utf-8").read()
     return re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', src, re.M).group(1)
 
 

@@ -1,6 +1,6 @@
 # 下位机（ESP32-S3 固件）
 
-对应 Klipper 里的 `src/`——跑在 MCU 上、被上位机通过串口或网络指挥的那一半。
+跑在 MCU 上、被上位机通过串口或网络指挥的那一半。
 本仓库只放**对接说明**；固件源码是独立仓库，在 WSL 里编译烧写。
 
 ## 在哪里
@@ -13,7 +13,7 @@
 | 工具链 | ESP-IDF v5.4.5，`source ~/.espressif/tools/activate_idf_v5.4.5.sh` |
 | 固件版本 | `main/main.c` 的 `FW_VERSION`，当前 **2.3.4** |
 
-上位机只认兼容下限（`klippy/config.py` 的 `MIN_FW_VERSION = "2.3.3"`）：
+上位机只认兼容下限（`analyzer/config.py` 的 `MIN_FW_VERSION = "2.3.3"`）：
 低于它才提示重烧，上位机单独升补丁版不会误报。
 
 ## 编译与烧写

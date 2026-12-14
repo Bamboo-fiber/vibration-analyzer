@@ -6,27 +6,29 @@
 
 ---
 
-## 工程结构：按 Klipper 的分法分两半
+## 工程结构：上位机 + 下位机两半
 
-跑在电脑上的叫**上位机**（`klippy/`），跑在 ESP32 上的叫**下位机**（`firmware/`，源码在独立仓库）。上位机只负责界面、算法、日志解析和下发参数；采样时序、触发、滤波这些硬实时的事全在下位机。
+跑在电脑上的叫**上位机**（`analyzer/`），跑在 ESP32 上的叫**下位机**（`firmware/`，源码在独立仓库）。上位机只负责界面、算法、日志解析和下发参数；采样时序、触发、滤波这些硬实时的事全在下位机。
+
+`analyzer` 就是产品名「波形分析器」的那一半，不借用任何第三方项目的目录命名。
 
 ```
-波形分析器/                     ← 仓库根（对应 ~/klipper）
-├── klippy/                     ← 上位机：全部 Python 代码（= Klipper 的 klippy/）
-│   ├── main.py                 ← 唯一入口（角色同 Klipper 的 klippy/klippy.py）
-│   ├── app.py                  ← 主窗口 AnalyzerWindow
-│   ├── config.py               ← 版本号、配色、正则、协议常量
-│   ├── dsp/                    ← 算法：滤波 / 频谱 / 小波 / 工频抵消 / 指标 / 网床 / 拐点 …
-│   ├── data/                   ← 日志解析：解析原语、5 个日志模型、加载与批量
-│   ├── imu/                    ← 设备对接：帧协议、串口 / UDP 数据源、参数下发
-│   ├── pages/                  ← 界面：每个页签一个文件（下面有对照表）
-│   └── ui/                     ← 窗口框架、通用控件、格式化、文案
-├── firmware/                   ← 下位机（ESP32-S3）对接说明（= Klipper 的 src/）
-├── scripts/                    ← 构建与发布：build.py / deploy.py
-├── tests/                      ← 自检：smoke.py
-├── tools/                      ← 独立小工具：bst_zoft_viewer.py
-├── docs/                       ← 使用说明.html、CHANGELOG.md
-├── 波形分析器.spec              ← 唯一打包配置（版本号自动读 config.py）
+波形分析器/                    ← 仓库根
+├── analyzer/                  ← 上位机：全部 Python 代码
+│   ├── main.py                ← 唯一入口（打包成 exe 的就是它）
+│   ├── app.py                 ← 主窗口 AnalyzerWindow
+│   ├── config.py              ← 版本号、配色、正则、协议常量
+│   ├── dsp/                   ← 算法：滤波 / 频谱 / 小波 / 工频抵消 / 指标 / 网床 / 拐点 …
+│   ├── data/                  ← 日志解析：解析原语、5 个日志模型、加载与批量
+│   ├── imu/                   ← 设备对接：帧协议、串口 / UDP 数据源、参数下发
+│   ├── pages/                 ← 界面：每个页签一个文件（下面有对照表）
+│   └── ui/                    ← 窗口框架、通用控件、格式化、文案
+├── firmware/                  ← 下位机（ESP32-S3）对接说明
+├── scripts/                   ← 构建与发布：build.py / deploy.py
+├── tests/                     ← 自检：smoke.py
+├── tools/                     ← 独立小工具：bst_zoft_viewer.py
+├── docs/                      ← 使用说明.html、CHANGELOG.md
+├── 波形分析器.spec             ← 唯一打包配置（版本号自动读 config.py）
 └── 波形分析器.ico
 ```
 
@@ -34,31 +36,31 @@
 
 | 想改的东西 | 打开 |
 |---|---|
-| 某个页签的界面 / 交互 | `klippy/pages/<页签>.py` |
-| 滤波、频谱、指标等算法 | `klippy/dsp/` 对应文件 |
-| 日志格式识别 | `klippy/data/parse.py` |
-| 串口 / UDP 采集、下发参数 | `klippy/imu/` |
-| 窗口框架、控件样式、文案 | `klippy/ui/` |
-| 版本号 | `klippy/config.py` 的 `APP_VERSION`（打包名自动跟着变） |
+| 某个页签的界面 / 交互 | `analyzer/pages/<页签>.py` |
+| 滤波、频谱、指标等算法 | `analyzer/dsp/` 对应文件 |
+| 日志格式识别 | `analyzer/data/parse.py` |
+| 串口 / UDP 采集、下发参数 | `analyzer/imu/` |
+| 窗口框架、控件样式、文案 | `analyzer/ui/` |
+| 版本号 | `analyzer/config.py` 的 `APP_VERSION`（打包名自动跟着变） |
 
 ### 页签 ↔ 文件对照（一个界面一个文件）
 
 | 页签 | 文件 | 类 |
 |---|---|---|
-| 波形 | `klippy/pages/wave.py` | `WavePageMixin` |
-| 数据表 | `klippy/pages/table.py` | `TablePageMixin` |
-| 统计 | `klippy/pages/stat.py` | `StatPageMixin` |
-| 计算 | `klippy/pages/calc.py` | `CalcPanel` |
-| 拐点 | `klippy/pages/knee.py` | `KneePanel` |
-| 频谱 | `klippy/pages/spectrum.py` | `SpectrumPanel` |
-| 时间 | `klippy/pages/timeline.py` | `TimePanel` |
-| 网床 | `klippy/pages/mesh.py` | `MeshPanel` |
-| 筛选 | `klippy/pages/filter.py` | `FilterPanel` |
-| 偏移 | `klippy/pages/bst.py` | `BstPanel` |
-| 设备配置 | `klippy/pages/device.py` | `ImuDevicePanel` |
-| 实时采集（嵌在「波形」页内） | `klippy/pages/live.py` | `ImuLivePanel` |
+| 波形 | `analyzer/pages/wave.py` | `WavePageMixin` |
+| 数据表 | `analyzer/pages/table.py` | `TablePageMixin` |
+| 统计 | `analyzer/pages/stat.py` | `StatPageMixin` |
+| 计算 | `analyzer/pages/calc.py` | `CalcPanel` |
+| 拐点 | `analyzer/pages/knee.py` | `KneePanel` |
+| 频谱 | `analyzer/pages/spectrum.py` | `SpectrumPanel` |
+| 时间 | `analyzer/pages/timeline.py` | `TimePanel` |
+| 网床 | `analyzer/pages/mesh.py` | `MeshPanel` |
+| 筛选 | `analyzer/pages/filter.py` | `FilterPanel` |
+| 偏移 | `analyzer/pages/bst.py` | `BstPanel` |
+| 设备配置 | `analyzer/pages/device.py` | `ImuDevicePanel` |
+| 实时采集（嵌在「波形」页内） | `analyzer/pages/live.py` | `ImuLivePanel` |
 
-前三个做成 Mixin（它们要读写主窗口的当前块、当前日志、画布、工具栏），在 `klippy/app.py` 里混入 `AnalyzerWindow`——那个文件只有 41 行，只拼装、不含功能代码。其余九页是独立 `tk.Frame` 子类，第一次切到该页才创建。窗口公共部分（工具栏、目录栏、查看栏、打开文件、刷新、导出）不属于任何一页，在 `klippy/ui/shell.py`。
+前三个做成 Mixin（它们要读写主窗口的当前块、当前日志、画布、工具栏），在 `analyzer/app.py` 里混入 `AnalyzerWindow`——那个文件只有 41 行，只拼装、不含功能代码。其余九页是独立 `tk.Frame` 子类，第一次切到该页才创建。窗口公共部分（工具栏、目录栏、查看栏、打开文件、刷新、导出）不属于任何一页，在 `analyzer/ui/shell.py`。
 
 ---
 
@@ -118,8 +120,8 @@ SNR    = 撞击峰 / 噪声
 
 ```bash
 pip install numpy matplotlib
-python klippy/main.py                  # 空窗口
-python klippy/main.py path/to.log      # 直接打开日志（文件、文件夹都可以拖进来）
+python analyzer/main.py                  # 空窗口
+python analyzer/main.py path/to.log      # 直接打开日志（文件、文件夹都可以拖进来）
 ```
 
 ### 打包 exe
@@ -130,7 +132,7 @@ python scripts/build.py --clean        # 先清 build/ dist/
 python scripts/deploy.py               # 复制到桌面，旧版本进回收站
 ```
 
-版本号只在 `klippy/config.py` 里改一处，exe 名会跟着变。
+版本号只在 `analyzer/config.py` 里改一处，exe 名会跟着变。
 
 ### 自检
 
@@ -170,6 +172,6 @@ python tests/smoke.py
 ## 为什么这么分（一句话版）
 
 - **上位机 / 下位机分开**：界面和算法改动频繁、可以随便重启；采样时序不能抖，必须留在 MCU 上。两边各自演进，只靠一份帧协议对接。
-- **入口只有一个**：以前 `deepseek_python_*.py` 和 `grid_viewer.py` 各有一份启动逻辑，改一处忘一处。现在只有 `klippy/main.py`。
+- **入口只有一个**：以前 `deepseek_python_*.py` 和 `grid_viewer.py` 各有一份启动逻辑，改一处忘一处。现在只有 `analyzer/main.py`。
 - **一页一个文件**：原来 2 万行单文件，改一页要滚动几千行；现在按页签切分，Mixin 拼回同一个窗口，行为不变。
-- **版本号单一来源**：`klippy/config.py` 的 `APP_VERSION`——spec、exe 名、界面标题都从它来，避免「代码 2.3.7、exe 叫 2.3.5」。
+- **版本号单一来源**：`analyzer/config.py` 的 `APP_VERSION`——spec、exe 名、界面标题都从它来，避免「代码 2.3.7、exe 叫 2.3.5」。

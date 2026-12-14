@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """打包 exe：python scripts/build.py [--clean]
 
-版本号取自 klippy/config.py 的 APP_VERSION，产物是 dist/波形分析器_v<版本>.exe。
+版本号取自 analyzer/config.py 的 APP_VERSION，产物是 dist/波形分析器_v<版本>.exe。
 不再需要为每个版本复制一份 .spec。
 """
 import importlib.util
@@ -16,7 +16,7 @@ FALLBACK = r"C:/Users/122929/.venvs/wave/Scripts/pyinstaller.exe"
 
 
 def app_version():
-    src = open(os.path.join(ROOT, "klippy", "config.py"), encoding="utf-8").read()
+    src = open(os.path.join(ROOT, "analyzer", "config.py"), encoding="utf-8").read()
     return re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', src, re.M).group(1)
 
 
