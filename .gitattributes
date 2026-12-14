@@ -1,0 +1,10 @@
+# 换行统一为 LF：开发环境是 WSL/Linux，Windows 侧编辑器也能正常读写。
+# 否则 Windows 上改过的文件一进 Linux 就显示「整个文件全变」，diff 没法看。
+* text=auto eol=lf
+
+# 二进制，不做换行转换
+*.ico binary
+*.png binary
+*.jpg binary
+*.exe binary
+*.zip binary
