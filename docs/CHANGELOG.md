@@ -320,7 +320,7 @@ New (MAJOR: a whole live-acquisition subsystem plus a new "Device" tab):
   drops and CRC errors.
 - **CSV export**: raw int16 and converted values written together, 14 columns.
 - **New "Device" tab**: reads and writes the WSL project's
-  `\\wsl.localhost\Ubuntu\home\zxw122929\projects\VIBRATION_ANALYZER\sdkconfig` — chip, ODR, accel /
+  `sdkconfig` (firmware project root, i.e. `firmware/esp32` today) — chip, ODR, accel /
   gyro range, SPI clock, INT1 pin, Wi-Fi SSID / password / target IP / port / frames per packet, USB
   auto-stream, mount point and flush threshold. A backup is taken and the file replaced atomically
   (`os.replace`).

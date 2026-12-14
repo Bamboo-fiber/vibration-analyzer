@@ -167,11 +167,13 @@ def parse_stream(buf, seq):
 
 # ------------------------------------------------------------ 工程与配置 --
 
-DEFAULT_PROJECT = (
-    r"\\wsl.localhost\Ubuntu\home\zxw122929\projects\VIBRATION_ANALYZER"
-    if os.name == "nt"
-    else "/home/zxw122929/projects/VIBRATION_ANALYZER"
-)
+def _default_project():
+    """固件工程目录：本文件在 firmware/esp32/tools/，往上两级就是工程根。"""
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return here
+
+
+DEFAULT_PROJECT = _default_project()
 
 
 def to_posix_path(p):

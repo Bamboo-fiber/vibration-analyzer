@@ -23,3 +23,7 @@ dist/
 .vscode/
 .idea/
 *.swp
+
+# EIM 生成的本机工具链配置（里面是绝对路径，换机器就失效）
+firmware/esp32/eim_config.toml
+firmware/esp32/eim_config.toml.bak
