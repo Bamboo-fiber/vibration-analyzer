@@ -552,10 +552,11 @@ static void handle_command(char *line)
                (unsigned long)st.fifo_tag_gyro,
                (unsigned long)st.fifo_tag_xl,
                (unsigned long)st.fifo_tag_other);
-        printf("RECOVERY stuck=%lu invalid_tag=%lu sensor_resets=%lu\n",
+        printf("RECOVERY stuck=%lu invalid_tag=%lu sensor_resets=%lu | WHO_AM_I=0x%02X\n",
                (unsigned long)st.fifo_stuck_events,
                (unsigned long)st.fifo_invalid_tags,
-               (unsigned long)st.sensor_resets);
+               (unsigned long)st.sensor_resets,
+               (unsigned)st.who_am_i);
     } else if (strcmp(line, "ver") == 0) {
         fw_print();
     } else if (strcmp(line, "help") == 0) {

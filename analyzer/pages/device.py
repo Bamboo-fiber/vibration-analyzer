@@ -7,6 +7,7 @@
 import os
 import re
 import subprocess
+import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -15,7 +16,7 @@ from analyzer.config import APP_VERSION, MIN_FW_VERSION
 from analyzer.imu.device import (
     IMU_ODR_STEPS, IMU_PROJECT_DEFAULT, ImuSdkConfig, imu_usbipd, imu_usbipd_busid,
 )
-from analyzer.imu.net import imu_list_ports, imu_local_ipv4
+from analyzer.imu.net import imu_list_ports, imu_local_ipv4_async
 from analyzer.imu.sources import imu_open_serial
 
 __all__ = ["ImuDevicePanel"]
@@ -562,23 +563,52 @@ class ImuDevicePanel(tk.Frame):
             messagebox.showerror("打开目录", str(e), parent=self)
 
     def _fill_local_ip(self):
-        ips = imu_local_ipv4(force=True)   # 用户主动点「用本机 IP」，取最新值
-        if not ips:
-            messagebox.showinfo("本机 IP", "没取到本机 IPv4，请手动填写", parent=self)
-            return
-        self.sp_ip.delete(0, "end")
-        self.sp_ip.insert(0, ips[0])
-        self._update_ip_hint()
+        # 用户主动点「用本机 IP」：强制刷新，但同样走后台线程，别卡按钮 2 秒
+        def done(ips):
+            def apply():
+                if not ips:
+                    messagebox.showinfo("本机 IP", "没取到本机 IPv4，请手动填写",
+                                        parent=self)
+                    return
+                self.sp_ip.delete(0, "end")
+                self.sp_ip.insert(0, ips[0])
+                self._update_ip_hint()
+            try:
+                self.after(0, apply)
+            except Exception:                           # noqa: BLE001
+                pass
+        imu_local_ipv4_async(done, force=True,
+                             pending=lambda: self._update_ip_hint())
 
     def _update_ip_hint(self):
-        ips = imu_local_ipv4()
-        try:
-            self.lbl_local_ip.configure(
-                text="本机 IP：%s　（设备的「目标主机 IP」要填这里）"
-                     % ("、".join(ips) if ips else "未取到"))
-        except Exception:                               # noqa: BLE001
-            pass
-        return ips[0] if ips else "?"
+        """本机 IP 提示：缓存命中直接填，缓存过期走后台线程，绝不卡 UI。
+
+        原来这里同步调 imu_local_ipv4()，Windows 上首次要起 PowerShell 跑
+        Get-NetIPAddress，实测 2.35 s——「设备配置」页打开慢就是它。现在
+        页面先显示「检测中…」，查完再用 after 搬回主线程回填。
+        """
+        def paint(ips):
+            try:
+                self.lbl_local_ip.configure(
+                    text="本机 IP：%s　（设备的「目标主机 IP」要填这里）"
+                         % ("、".join(ips) if ips else "未取到"))
+            except Exception:                           # noqa: BLE001
+                pass
+
+        def pending():
+            try:
+                self.lbl_local_ip.configure(text="本机 IP：检测中…")
+            except Exception:                           # noqa: BLE001
+                pass
+
+        def done(ips):
+            # callback 在后台线程里被调用，控件操作必须回主线程
+            try:
+                self.after(0, lambda: paint(ips))
+            except Exception:                           # noqa: BLE001
+                pass
+
+        imu_local_ipv4_async(done, pending=pending)
 
     def _load_config(self, silent=False):
         path = self._sdk_path()

@@ -20,7 +20,7 @@ from analyzer.config import BAR_BG, IMU_COLORS, IMU_TITLES, UI_FONT
 from analyzer.imu.device import (
     IMU_ACCEL_LSB_MG, IMU_GYRO_LSB_MDPS, IMU_PROJECT_DEFAULT, ImuSdkConfig,
 )
-from analyzer.imu.net import imu_list_ports, imu_local_ipv4
+from analyzer.imu.net import imu_list_ports, imu_local_ipv4_async
 from analyzer.imu.protocol import IMU_CH_KEYS
 from analyzer.imu.sources import (
     ImuDemoSource, ImuSerialSource, ImuUdpSource, imu_open_serial,
@@ -323,10 +323,18 @@ class ImuLivePanel(tk.Frame):
             # 更稳妥，界面上显示的系数也不会滞后）。
             self._asc = IMU_ACCEL_LSB_MG.get(self.accel_fs.get(), 0.244) / 1000.0
             self._gsc = IMU_GYRO_LSB_MDPS.get(self.gyro_fs.get(), 70.0) / 1000.0
-            ips = imu_local_ipv4()
-            self.ip_hint.set("设备 → %s:%d　本机 %s"
-                             % (cfg.get("IMU_UDP_TARGET_IP") or "?", port,
-                                ips[0] if ips else "?"))
+            target = cfg.get("IMU_UDP_TARGET_IP") or "?"
+            self.ip_hint.set("设备 → %s:%d　本机 检测中…" % (target, port))
+
+            def on_ip(ips, _target=target, _port=port):
+                def apply():
+                    self.ip_hint.set("设备 → %s:%d　本机 %s"
+                                     % (_target, _port, ips[0] if ips else "?"))
+                try:
+                    self.after(0, apply)
+                except Exception:                       # noqa: BLE001
+                    pass
+            imu_local_ipv4_async(on_ip)
         except Exception:                               # noqa: BLE001
             pass
 

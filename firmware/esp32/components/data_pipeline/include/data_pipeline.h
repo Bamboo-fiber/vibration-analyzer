@@ -26,6 +26,9 @@ typedef struct {
     uint32_t fifo_invalid_tags;/* same as tag_other, kept for the recovery path */
     uint32_t fifo_stuck_events;/* read loop bailed out on all-invalid rounds */
     uint32_t sensor_resets;    /* times the sensor was re-initialised */
+    /* Live WHO_AM_I read from the sensor. 0x6C (DSO) means the SPI read path
+     * works; 0x00 / 0xFF means MISO is dead or the chip is gone. */
+    uint32_t who_am_i;
     bool usb_stream_enabled;
     bool wifi_stream_enabled;
     bool storage_enabled;

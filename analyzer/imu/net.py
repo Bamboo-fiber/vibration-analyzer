@@ -9,10 +9,12 @@ import os
 import re
 import socket
 import subprocess
+import threading
 import time
 
 
-__all__ = ["_NO_CONSOLE", "_IPV4_CACHE", "imu_list_ports", "imu_local_ipv4", "imu_to_posix"]
+__all__ = ["_NO_CONSOLE", "_IPV4_CACHE", "imu_list_ports", "imu_local_ipv4",
+           "imu_local_ipv4_async", "imu_to_posix"]
 
 
 def imu_list_ports():
@@ -226,3 +228,35 @@ def imu_to_posix(p):
     if m:
         return "/mnt/%s/%s" % (m.group(1).lower(), m.group(2))
     return p
+
+
+def imu_local_ipv4_async(callback, force=False, pending=None):
+    """不阻塞地取本机 IPv4，结果交给 callback(ips)。
+
+    imu_local_ipv4() 在 Windows 上要同步起一个 PowerShell 跑 Get-NetIPAddress，
+    实测首次 2.35 s。页面构造时直接调它会把 UI 线程卡住（切到「设备配置」
+    页要等两秒）。这里缓存命中就立刻回调，缓存过期就丢到后台线程查；
+    调用方负责把 callback 里的控件操作用 widget.after() 搬回主线程。
+    """
+    if not force and _IPV4_CACHE["ips"] and \
+            time.monotonic() - _IPV4_CACHE["ts"] < 60.0:
+        callback(list(_IPV4_CACHE["ips"]))
+        return
+
+    if pending is not None:
+        try:
+            pending()                 # 让界面先显示「检测中…」
+        except Exception:              # noqa: BLE001
+            pass
+
+    def worker():
+        try:
+            ips = imu_local_ipv4(force=force)
+        except Exception:                               # noqa: BLE001
+            ips = []
+        try:
+            callback(ips)
+        except Exception:                               # noqa: BLE001
+            pass
+
+    threading.Thread(target=worker, daemon=True, name="imu-ipv4").start()
