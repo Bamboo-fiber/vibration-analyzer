@@ -8,6 +8,7 @@ import csv
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import numpy as np
@@ -28,6 +29,35 @@ from analyzer.imu.sources import (
 from analyzer.ui.kit import sync_canvas_size
 
 __all__ = ["ImuLivePanel"]
+
+CSV_HEADER = ["seq", "ts_us", "ax_raw", "ay_raw", "az_raw",
+              "gx_raw", "gy_raw", "gz_raw",
+              "ax_g", "ay_g", "az_g",
+              "gx_dps", "gy_dps", "gz_dps"]
+
+
+def capture_dir():
+    """自动保存目录：仓库根下的 capture_datas。
+
+    源码运行时就在仓库根里；PyInstaller 打包后 __file__ 指向临时解包目录，
+    所以再按 exe 所在位置找（exe 在 dist/ 时上一级就是仓库根）。都找不到时
+    退到当前工作目录，保证任何情况下都能写出文件。
+    """
+    here = os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))))
+    cands = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        cands.append(os.path.dirname(exe_dir))
+        cands.append(exe_dir)
+    cands.append(here)
+    cands.append(os.getcwd())
+    for root in cands:
+        if os.path.isdir(os.path.join(root, "firmware", "esp32")) or \
+                os.path.isdir(os.path.join(root, "analyzer")):
+            return os.path.join(root, "capture_datas")
+    return os.path.join(os.getcwd(), "capture_datas")
+
 
 
 class ImuLivePanel(tk.Frame):
@@ -90,6 +120,9 @@ class ImuLivePanel(tk.Frame):
         self.recording = False
         self._csv_fh = None
         self._csv_w = None
+        self._csv_path = None
+        self._csv_lock = threading.Lock()   # 只保护文件句柄，不和数据锁抢
+        self._csv_rows = 0
         self._last_rate_t = time.time()
         self._last_rate_n = 0
         self.rate_hz = 0.0
@@ -441,14 +474,18 @@ class ImuLivePanel(tk.Frame):
                 if 0 < d < 2000:
                     self.drops += d
             self._last_seq = int(seq[-1])
-            if self.recording and self._csv_w is not None:
-                for i, f in enumerate(frames):
-                    a, g = f[2], f[3]
-                    self._csv_w.writerow(
-                        [f[0], f[1], a[0], a[1], a[2], g[0], g[1], g[2],
+            if self.recording:
+                # 写盘只跟 _csv_lock 抢，不碰数据锁；主线程关文件时也拿这把锁，
+                # 所以不会写到一半被关掉。整批一次 writerows 比逐行快得多。
+                rows = [[f[0], f[1], a[0], a[1], a[2], g[0], g[1], g[2],
                          round(a[0] * asc, 5), round(a[1] * asc, 5),
                          round(a[2] * asc, 5), round(g[0] * gsc, 4),
-                         round(g[1] * gsc, 4), round(g[2] * gsc, 4)])
+                         round(g[1] * gsc, 4), round(g[2] * gsc, 4)]
+                        for f in frames for a, g in ((f[2], f[3]),)]
+                with self._csv_lock:
+                    if self._csv_w is not None:
+                        self._csv_w.writerows(rows)
+                        self._csv_rows += len(rows)
             with self.lock:
                 self._ring_write(t, vals)
                 self.total += m
@@ -716,9 +753,13 @@ class ImuLivePanel(tk.Frame):
             self.stat_run.set("帧率 %.1f Hz（设定 ODR %d Hz）"
                               % (self.rate_hz, self.odr.get()))
         self.stat_pkt.set("累计 %d 帧 · 丢帧 %d" % (self.total, self.drops))
+        if self.recording and self._csv_path:
+            saved = " · 存 %s（%d 行）" % (os.path.basename(self._csv_path),
+                                          self._csv_rows)
+        else:
+            saved = ""
         self.stat_err.set("CRC 错 %d%s · 重绘 %.0f ms · 整图重画 %d 次"
-                          % (self.bad_crc,
-                             " · 正在存 CSV" if self.recording else "",
+                          % (self.bad_crc, saved,
                              self._draw_ms, self._full_rebuilds))
 
     def _sync_from_device(self, link):
@@ -787,6 +828,11 @@ class ImuLivePanel(tk.Frame):
             self.collecting = False
             messagebox.showerror("无法开始采集", str(e), parent=self)
             return
+        # 点「开始采集」就同步落盘：自动在 capture_datas/ 里建一个带时间戳的
+        # CSV，停止时自动收尾。手动先点过「存 CSV…」的话保留手动选的那个。
+        if not self.recording:
+            self._open_csv(os.path.join(
+                capture_dir(), "imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S")))
         self.btn_start.configure(state="disabled")
         self.btn_stop.configure(state="normal")
 
@@ -806,6 +852,9 @@ class ImuLivePanel(tk.Frame):
             w.stop()
             w.join(1.2)
         self.serial_link = None
+        # 停止采集 = 停止保存，文件在这里收尾（close 会把缓冲刷进磁盘）
+        if self.recording:
+            self._close_csv()
         self.btn_start.configure(state="normal")
         self.btn_stop.configure(state="disabled")
 
@@ -840,18 +889,40 @@ class ImuLivePanel(tk.Frame):
         self._drawn_total = -1
         self._static_redraw()
 
+    def _open_csv(self, path):
+        """打开 CSV 并写表头。返回是否成功。"""
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            fh = open(path, "w", newline="", encoding="utf-8")
+        except Exception as e:                          # noqa: BLE001
+            messagebox.showerror("无法保存数据", "%s\n\n%s" % (path, e),
+                                 parent=self)
+            return False
+        with self._csv_lock:
+            self._csv_fh = fh
+            self._csv_w = csv.writer(fh)
+            self._csv_w.writerow(CSV_HEADER)
+            self._csv_path = path
+            self._csv_rows = 0
+        self.recording = True
+        self.btn_rec.configure(text="停止保存")
+        return True
+
+    def _close_csv(self):
+        self.recording = False
+        with self._csv_lock:
+            if self._csv_fh:
+                try:
+                    self._csv_fh.close()
+                except Exception:                       # noqa: BLE001
+                    pass
+            self._csv_fh = None
+            self._csv_w = None
+        self.btn_rec.configure(text="存 CSV…")
+
     def _toggle_record(self):
         if self.recording:
-            self.recording = False
-            with self.lock:
-                if self._csv_fh:
-                    try:
-                        self._csv_fh.close()
-                    except Exception:                   # noqa: BLE001
-                        pass
-                self._csv_fh = None
-                self._csv_w = None
-            self.btn_rec.configure(text="存 CSV…")
+            self._close_csv()
             return
         path = filedialog.asksaveasfilename(
             parent=self, title="保存 IMU 采集数据", defaultextension=".csv",
@@ -859,15 +930,7 @@ class ImuLivePanel(tk.Frame):
             initialfile="imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S"))
         if not path:
             return
-        with self.lock:
-            self._csv_fh = open(path, "w", newline="", encoding="utf-8")
-            self._csv_w = csv.writer(self._csv_fh)
-            self._csv_w.writerow(["seq", "ts_us", "ax_raw", "ay_raw", "az_raw",
-                                  "gx_raw", "gy_raw", "gz_raw",
-                                  "ax_g", "ay_g", "az_g",
-                                  "gx_dps", "gy_dps", "gz_dps"])
-        self.recording = True
-        self.btn_rec.configure(text="停止保存")
+        self._open_csv(path)
 
     def shutdown(self):
         try:
@@ -887,11 +950,4 @@ class ImuLivePanel(tk.Frame):
             except Exception:                           # noqa: BLE001
                 pass
             self.serial_link = None
-        with self.lock:
-            if self._csv_fh:
-                try:
-                    self._csv_fh.close()
-                except Exception:                       # noqa: BLE001
-                    pass
-                self._csv_fh = None
-                self._csv_w = None
+        self._close_csv()

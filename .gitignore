@@ -10,6 +10,9 @@ __pycache__/
 build/
 dist/
 
+# 实时采集自动保存的数据（体积大、本机数据，不上传）
+capture_datas/
+
 # 备份与临时文件
 *.bak
 *.bak_*
