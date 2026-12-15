@@ -36,8 +36,8 @@ CSV_HEADER = ["seq", "ts_us", "ax_raw", "ay_raw", "az_raw",
               "gx_dps", "gy_dps", "gz_dps"]
 
 
-def capture_dir():
-    """自动保存目录：仓库根下的 capture_datas。
+def imu_data_dir():
+    """自动保存目录：仓库根下的 imu_datas。
 
     源码运行时就在仓库根里；PyInstaller 打包后 __file__ 指向临时解包目录，
     所以再按 exe 所在位置找（exe 在 dist/ 时上一级就是仓库根）。都找不到时
@@ -55,8 +55,8 @@ def capture_dir():
     for root in cands:
         if os.path.isdir(os.path.join(root, "firmware", "esp32")) or \
                 os.path.isdir(os.path.join(root, "analyzer")):
-            return os.path.join(root, "capture_datas")
-    return os.path.join(os.getcwd(), "capture_datas")
+            return os.path.join(root, "imu_datas")
+    return os.path.join(os.getcwd(), "imu_datas")
 
 
 
@@ -828,11 +828,11 @@ class ImuLivePanel(tk.Frame):
             self.collecting = False
             messagebox.showerror("无法开始采集", str(e), parent=self)
             return
-        # 点「开始采集」就同步落盘：自动在 capture_datas/ 里建一个带时间戳的
+        # 点「开始采集」就同步落盘：自动在 imu_datas/ 里建一个带时间戳的
         # CSV，停止时自动收尾。手动先点过「存 CSV…」的话保留手动选的那个。
         if not self.recording:
             self._open_csv(os.path.join(
-                capture_dir(), "imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S")))
+                imu_data_dir(), "imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S")))
         self.btn_start.configure(state="disabled")
         self.btn_stop.configure(state="normal")
 
