@@ -13,7 +13,7 @@ Python + Tkinter + NumPy + Matplotlib。**开发、运行、打包、固件编�
 
 
 ```
-vibration-analyzer/                 ← 仓库根（本机 D:\dev\vibration-analyzer，须为纯英文路径）
+vibration-analyzer/                 ← 仓库根（本机 E:\MY_LAB\VIBRATION_ANALYZER，须为纯英文路径）
 ├── analyzer/                       ← 上位机：全部 Python 代码
 │   ├── main.py                     ← 唯一入口（打包的就是它）
 │   ├── app.py                      ← 主窗口 AnalyzerWindow（只拼装，41 行）
@@ -21,12 +21,13 @@ vibration-analyzer/                 ← 仓库根（本机 D:\dev\vibration-anal
 │   ├── dsp/                        ← 算法：滤波 / 频谱 / 小波 / 工频抵消 / 指标 / 网床 / 拐点 …
 │   ├── data/                       ← 日志解析：解析原语、5 个日志模型、加载与批量
 │   ├── imu/                        ← 设备对接：帧协议、本机网络、串口 / UDP 数据源、参数下发
-│   ├── extras/                      ← 界面：每个页签一个文件（下面有对照表）
+│   ├── extras/                     ← 界面：每个页签一个文件（下面有对照表）
 │   └── ui/                         ← 窗口框架、通用控件、格式化、文案
 ├── firmware/
 │   └── esp32/                      ← ESP32-S3 固件源码（本仓库跟踪，历史已并入）
-├── scripts/                        ← build.py 打包 · deploy.py 安装 · wsl-portproxy.ps1
-├── tests/smoke.py                  ← 自检：造日志 → 开窗 → 11 页签出图 → 算法抽查
+├── scripts/                        ← build.py 打包 · deploy.py 安装 · idf.ps1 编译烧写 · wsl-portproxy.ps1
+├── tests/                          ← smoke.py 自检 · shake_test.py 甩动压测 · diag.py 无数据诊断
+├── imu_datas/                      ← 实时采集自动保存的 CSV（本机数据，已被 .gitignore 忽略）
 ├── docs/                           ← manual.html（英文使用说明）、CHANGELOG.md
 ├── vibration-analyzer.spec         ← 唯一打包配置（版本号自动读 config.py）
 └── vibration-analyzer.ico          ← 图标（Windows 构建时才用）
@@ -96,10 +97,13 @@ SNR    = 撞击峰 / 噪声
 - 设备配置页可直接下发采样率、加速度量程、陀螺量程、Wi-Fi 凭据到固件，**立即生效并存 NVS，断电不丢，无需重新烧写**
 - 内置演示数据源，没接硬件也能自检
 - 停止采集时释放串口，离开设备配置页自动断开
+- **点「开始采集」即自动存 CSV**：文件落在仓库根的 `imu_datas/imu_年月日_时分秒.csv`，停止采集时自动收尾。14 列：
+  `seq, ts_us, ax_raw, ay_raw, az_raw, gx_raw, gy_raw, gz_raw, ax_g, ay_g, az_g, gx_dps, gy_dps, gz_dps`
+  （前 8 列是原始值，后 6 列是换算后的 g / °/s）。`imu_datas/` 已在 `.gitignore` 里，本机数据不会上传。
 
 ---
 
-## 命令速查（都在仓库根目录 `D:\dev\vibration-analyzer` 执行）
+## 命令速查（都在仓库根目录 `E:\MY_LAB\VIBRATION_ANALYZER` 执行）
 
 | 要做的事 | 命令 | 作用对象 |
 |---|---|---|
@@ -119,13 +123,13 @@ SNR    = 撞击峰 / 噪声
 
 ## 快速开始（Windows）
 
-> **路径必须是纯英文**（如 `D:\dev\vibration-analyzer`）。放在中文目录（包括桌面 `桌面`）或 OneDrive 同步目录下，ESP-IDF 的 `ccache` 会直接崩：
+> **路径必须是纯英文**（如 `E:\MY_LAB\VIBRATION_ANALYZER`）。放在中文目录（包括桌面 `桌面`）或 OneDrive 同步目录下，ESP-IDF 的 `ccache` 会直接崩：
 > `ccache: filesystem error: Cannot convert character sequence: Illegal byte sequence`。
 
 运行源码：
 
 ```powershell
-cd D:\dev\vibration-analyzer
+cd E:\MY_LAB\VIBRATION_ANALYZER
 py -m venv .venv
 .\.venv\Scripts\pip install numpy matplotlib
 .\.venv\Scripts\python -m analyzer.main                  # 空窗口
@@ -166,7 +170,7 @@ py -m venv .venv
 | | |
 |---|---|
 | 仓库 | <https://github.com/Bamboo-fiber/vibration-analyzer>（上下位机同仓） |
-| 本地路径 | `D:\dev\vibration-analyzer\firmware\esp32` |
+| 本地路径 | `E:\MY_LAB\VIBRATION_ANALYZER\firmware\esp32` |
 | 芯片 | ESP32-S3（原生 USB-Serial-JTAG + Wi-Fi） |
 | 工具链 | ESP-IDF v5.4.5，激活脚本 `C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1` |
 | 固件版本 | `main/main.c` 的 `FW_VERSION`，当前 **2.3.4** |
@@ -234,6 +238,7 @@ Kconfig（`sdkconfig.defaults`）只是**出厂默认值**；运行时下发过�
 
 ### 已知坑
 
+- **整个仓库换了位置后，第一次编译会报错**：`Build directory '…' configured for project '旧路径' not '新路径'. Run 'idf.py fullclean' to start again.`。原因是 `firmware/esp32/build/` 的 CMake 缓存里记着**绝对路径**（它被 `.gitignore` 忽略，不会跟着仓库走）。跑一次 `.\scripts\idf.ps1 fullclean` 再 `build` 即可，源码和 `sdkconfig` 都不受影响。
 - **监视窗口全是乱码**：正常现象，不是烧录失败、也不是编码问题。控制台和 USB 实时二进制流共用同一个 USB Serial/JTAG 口，固件默认（`CONFIG_IMU_USB_STREAM_DEFAULT_ON=y`）开机就把 `A5 5A ...` 数据包发出来，监视器把它当文本解析就是乱码。在监视窗口里盲打一行 `stream usb off` 回车（或先把 `CONFIG_IMU_USB_STREAM_DEFAULT_ON` 关掉重编），二进制停掉、控制台输出就正常了，重启后恢复默认开。上位机「实时采集」需要的正是这个二进制流。
 - **INT 中断线**：没有接 INT1 时要把 `IMU_INT1_GPIO` 设为 `-1` 走 FIFO 轮询；设成不存在的正 GPIO 会等 DRDY 超时，采样率掉到约 20 Hz。
 - **USB 被 usbipd 抢走**：Windows 上若 `usbipd list` 显示 `Shared(forced)`，串口会变成 Unknown 号，先 `usbipd unbind --busid <id>` 再插拔。
