@@ -2,7 +2,7 @@
 
 用于查看和分析 **IMU 六轴 + 应变片** 采集日志的桌面工具，同时支持 **ESP32-S3 六轴 IMU 的实时采集**（USB 串口 / Wi-Fi UDP）。
 
-Python + Tkinter + NumPy + Matplotlib。**开发、运行、打包全部在 Linux（WSL2 + WSLg）里进行**，产物是 Linux 可执行文件。
+Python + Tkinter + NumPy + Matplotlib。**开发、运行、打包、固件编译全部在 Windows 原生环境进行**，上位机产物是 `.exe`（历史上曾在 Linux/WSL2 + WSLg 里跑，现已迁回 Windows）。
 
 ---
 
@@ -10,10 +10,10 @@ Python + Tkinter + NumPy + Matplotlib。**开发、运行、打包全部在 Linu
 
 跑在电脑上的叫**上位机**（`analyzer/`），跑在 ESP32 上的叫**下位机**（`firmware/esp32/`）。上位机只负责界面、算法、日志解析和下发参数；采样时序、触发、滤波这些硬实时的事全在下位机。
 
-**两边在同一个仓库里**：固件的提交历史用 subtree 方式并了进来（`read-tree --prefix`），不是 submodule，clone 一次就有全部代码和历史。
+
 
 ```
-vibration-analyzer/                 ← 仓库根（~/projects/vibration-analyzer）
+vibration-analyzer/                 ← 仓库根（本机 D:\dev\vibration-analyzer，须为纯英文路径）
 ├── analyzer/                       ← 上位机：全部 Python 代码
 │   ├── main.py                     ← 唯一入口（打包的就是它）
 │   ├── app.py                      ← 主窗口 AnalyzerWindow（只拼装，41 行）
@@ -101,40 +101,35 @@ SNR    = 撞击峰 / 噪声
 
 ---
 
-## 快速开始（Linux / WSL）
+## 快速开始（Windows）
 
-系统依赖只有 tkinter（WSL 里装一次）：
-
-```bash
-sudo apt install -y python3-tk
-```
+> **路径必须是纯英文**（如 `D:\dev\vibration-analyzer`）。放在中文目录（包括桌面 `桌面`）或 OneDrive 同步目录下，ESP-IDF 的 `ccache` 会直接崩：
+> `ccache: filesystem error: Cannot convert character sequence: Illegal byte sequence`。
 
 运行源码：
 
-```bash
-python3 -m venv ~/.venvs/wave
-~/.venvs/wave/bin/pip install numpy matplotlib
-~/.venvs/wave/bin/python analyzer/main.py                  # 空窗口
-~/.venvs/wave/bin/python analyzer/main.py path/to.log      # 直接打开日志或文件夹
+```powershell
+cd D:\dev\vibration-analyzer
+py -m venv .venv
+.\.venv\Scripts\pip install numpy matplotlib
+.\.venv\Scripts\python -m analyzer.main                  # 空窗口
+.\.venv\Scripts\python -m analyzer.main path\to.log      # 直接打开日志或文件夹
 ```
 
-打包并安装：
+打包（出 exe）：
 
-```bash
-~/.venvs/wave/bin/pip install pyinstaller
-source venv/bin/activate            # 激活环境
-# python3 scripts/build.py            # 产物 dist/vibration-analyzer_v<版本>（Linux 可执行文件）
-python3 scripts/build.py --clean    # 清 PyInstaller 缓存后重打
-python3 scripts/deploy.py           # 装到 ~/.local/bin/vibration-analyzer + 桌面项
-vibration-analyzer                  # 之后任意目录直接运行
+```powershell
+.\.venv\Scripts\pip install pyinstaller
+.\.venv\Scripts\python scripts\build.py --clean
+# 产物：dist\vibration-analyzer_v<版本>.exe
 ```
 
-版本号只在 `analyzer/config.py` 改一处，产物名会跟着变。PyInstaller 只为本机平台打包：同一份 spec 在 Linux 出 ELF，在 Windows 出 `.exe`（`scripts/deploy.py` 里两条分支都保留着）。
+版本号只在 `analyzer/config.py` 改一处，产物名会跟着变。PyInstaller 只为本机平台打包：同一份 spec 在 Windows 出 `.exe`，在 Linux 出 ELF（`scripts/deploy.py` 里两条分支都保留着）。
 
 自检：
 
-```bash
-~/.venvs/wave/bin/python tests/smoke.py
+```powershell
+.\.venv\Scripts\python tests\smoke.py
 ```
 
 造一份 probe 日志 → 开窗口 → 11 个页签逐个切换出图 → 抽查算法，最后打印页签数、图数、坐标轴数、曲线数。
@@ -156,23 +151,13 @@ vibration-analyzer                  # 之后任意目录直接运行
 
 上位机只认兼容下限 `MIN_FW_VERSION`：低于它才提示重烧，上位机单独升补丁版不会误报。
 
-```bash
-. ~/.espressif/tools/activate_idf_v5.4.5.sh
-cd firmware/esp32 && idf.py -p /dev/ttyACM0 flash monitor
+```powershell
+# 激活 ESP-IDF v5.4.5（EIM 生成的脚本；本机 IDF 在 D:\esp\v5.4.5\esp-idf）
+. 'C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1'
+cd D:\dev\vibration-analyzer\firmware\esp32
+idf.py build                      # 只编译 → build\esp32s3_imu_daq.bin
+idf.py -p COM5 flash monitor      # 烧录 + 串口监视（端口按实际值改）
 ```
-
-### 为什么固件不再用 submodule
-
-一个仓库里同时有上位机和下位机，clone 一次就够，不用 `--recurse-submodules`；改固件只需在根目录提交一次，不会再出现「固件指针忘了挪、别人拉到旧固件」这种问题。固件原有的提交历史用 subtree 合并保留，`git log` 里仍然看得到。
-
-### Wi-Fi UDP 跑在 WSL 里的前提
-
-WSL2 是 NAT，板子在局域网里 <b>发不到</b> WSL 的 `172.x` 地址。所以：
-
-1. 上位机「用本机 IP」会自动把 **Windows 主机**的地址排第一（标注 `windows host`），目标 IP 填它；
-2. 在 Windows 上用管理员 PowerShell 跑一次 `scripts/wsl-portproxy.ps1`，把 UDP 5005 转发到 WSL，并放行防火墙。
-
-`wsl --shutdown` 之后 WSL 地址会变，重跑一次脚本即可。USB 串口采集不受这个影响。
 
 ---
 
