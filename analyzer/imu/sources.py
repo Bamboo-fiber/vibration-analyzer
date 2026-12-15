@@ -19,9 +19,25 @@ class ImuRawSerial:
     """不依赖 pyserial 的串口（本工程 USB 是 ESP32-S3 原生 USB-CDC，
     波特率对吞吐没影响，所以没装 pyserial 也能收 416 Hz 数据流）。"""
 
+    # DCB.flags 是一个**位域**，不是随便拼的整数。按 Windows 定义：
+    #   fBinary 0x0001 | fParity 0x0002 | fOutxCtsFlow 0x0004 | fOutxDsrFlow 0x0008
+    #   fInX 0x0010 | fOutX 0x0020 | fNull 0x0040
+    #   fRtsControl 0x0180（RTS_CONTROL_ENABLE = 0x0080）
+    #   fAbortOnError 0x0200 | fDummy2 0x07FFFC00
+    #   fDtrControl 0x18000000（DTR_CONTROL_ENABLE = 0x08000000）
+    # 这里必须把 fInX / fOutX / fOutxCtsFlow / fOutxDsrFlow 全部清掉：IMU 推的是
+    # 原始 int16 二进制，字节值 0x11/0x13 在数据里随时会出现。开着 fInX 时驱动
+    # 会把收到的 0x13 当成 XOFF 而**暂停接收**，直到等到一个 0x11 才恢复——表现
+    # 就是「安静时好好的，一甩 IMU 就丢帧甚至彻底停流」。
+    _DCB_F_BINARY = 0x00000001
+    _DCB_F_RTS_ENABLE = 0x00000080
+    _DCB_F_DTR_ENABLE = 0x08000000
+
     def __init__(self, port, baud=921600):
         self.port = port
         self.baud = int(baud)
+        self.error = None
+        self._err_streak = 0
         if os.name == "nt":
             p = port if port.startswith("\\\\") else "\\\\.\\" + port
             self.fd = os.open(p, os.O_RDWR | getattr(os, "O_BINARY", 0))
@@ -70,20 +86,38 @@ class ImuRawSerial:
 
             k32 = windll.kernel32
             h = msvcrt.get_osfhandle(self.fd)
-            k32.SetupComm(h, 1 << 16, 1 << 16)
+            # 驱动层缓冲：3332 Hz × 12 B ≈ 40 KB/s，64 KB 只够顶 1.6 秒；
+            # 主线程偶尔卡一下就会溢出丢字节。给到 1 MB（约 26 秒余量）。
+            k32.SetupComm(h, 1 << 20, 1 << 16)
             dcb = DCB()
             dcb.DCBlength = ctypes.sizeof(DCB)
-            if k32.GetCommState(h, byref(dcb)):
-                dcb.BaudRate = self.baud
-                dcb.ByteSize = 8
-                dcb.Parity = 0                       # NOPARITY
-                dcb.StopBits = 0                     # ONESTOPBIT
-                dcb.flags = 0x1011                   # fBinary | DTR_EN | RTS_EN
-                k32.SetCommState(h, byref(dcb))
+            k32.GetCommState(h, byref(dcb))     # 取回当前值兜底，下面逐项覆盖
+            dcb.BaudRate = self.baud
+            dcb.ByteSize = 8
+            dcb.Parity = 0                       # NOPARITY
+            dcb.StopBits = 0                     # ONESTOPBIT
+            # 只留 fBinary + RTS/DTR 使能；**所有流控位一律清零**。
+            # 原来写的 0x1011 里含 0x0010 = fInX，等于打开 XON/XOFF 输入流控，
+            # 驱动会把 IMU 二进制里的 0x13 当 XOFF 而暂停接收——甩 IMU 就丢帧/
+            # 停流的根因就在这里。
+            dcb.flags = (self._DCB_F_BINARY | self._DCB_F_RTS_ENABLE
+                         | self._DCB_F_DTR_ENABLE)
+            dcb.XonLim = 0
+            dcb.XoffLim = 0
+            dcb.XonChar = b"\x00"
+            dcb.XoffChar = b"\x00"
+            dcb.ErrorChar = b"\x00"
+            dcb.EofChar = b"\x00"
+            dcb.EvtChar = b"\x00"
+            k32.SetCommState(h, byref(dcb))
             # 立即返回已到达的数据，不等到读满
             k32.SetCommTimeouts(h, byref(COMMTIMEOUTS(0xFFFFFFFF, 0, 0, 0, 0)))
-        except Exception:                            # noqa: BLE001
-            pass
+            # 清掉打开前积压的旧数据和错误状态，避免开流瞬间解析到半截包
+            k32.PurgeComm(h, 0x000C)             # PURGE_RXCLEAR | PURGE_TXCLEAR
+        except Exception as e:                   # noqa: BLE001
+            # 以前这里静默 pass：DCB 没设上就退回默认 9600 + 流控，表现为
+            # 「能连上但数据断断续续」，很难查。记下来让上层能报出来。
+            self.error = "串口参数设置失败：%s" % e
 
     def _set_termios(self):
         try:
@@ -104,9 +138,17 @@ class ImuRawSerial:
 
     def read(self, n=1024):
         try:
-            return os.read(self.fd, n)
-        except OSError:
+            data = os.read(self.fd, n)
+        except OSError as e:
+            # 以前这里无条件吞掉异常返回 b""：句柄失效（设备复位/被别的进程抢走）
+            # 时采集线程会一直「空读 + sleep」死循环，界面显示采集中但帧率恒为 0，
+            # 看着就像上位机卡死。连续失败若干次就抛出去，让线程报错收尾。
+            self._err_streak += 1
+            if self._err_streak > 50:
+                raise OSError("串口读取连续失败：%s" % e) from e
             return b""
+        self._err_streak = 0
+        return data
 
     def write(self, data):
         if isinstance(data, str):

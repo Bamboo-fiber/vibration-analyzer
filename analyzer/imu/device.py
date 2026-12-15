@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 from analyzer.imu.net import _NO_CONSOLE
@@ -28,12 +29,27 @@ IMU_ODR_STEPS = (104, 208, 416, 833, 1666, 3332, 6664)
 
 
 def _default_project():
-    """固件工程默认目录：仓库里的 firmware/esp32，打包后回退到开发目录。"""
+    """固件工程默认目录：仓库里的 firmware/esp32。
+
+    源码运行时就在仓库根下；PyInstaller 打包后 __file__ 指向临时解包目录，
+    所以要额外按 exe 所在位置找（exe 在 dist/ 时上一级就是仓库根，也兼容
+    直接把 exe 放在仓库根的情况）。都找不到时返回旧路径兜底，用户可在界面
+    的「工程目录」里手动指定。
+    """
     here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    cand = os.path.join(here, "firmware", "esp32")
-    if os.path.isdir(cand):
-        return cand
-    return os.path.expanduser("~/projects/vibration-analyzer/firmware/esp32")
+    candidates = [
+        os.path.join(here, "firmware", "esp32"),
+        os.path.join(os.getcwd(), "firmware", "esp32"),
+    ]
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        candidates.insert(0, os.path.join(os.path.dirname(exe_dir), "firmware", "esp32"))
+        candidates.insert(1, os.path.join(exe_dir, "firmware", "esp32"))
+    for cand in candidates:
+        if os.path.isdir(cand):
+            return cand
+    return os.path.expanduser(os.path.join("~", "projects", "vibration-analyzer",
+                                           "firmware", "esp32"))
 
 
 IMU_PROJECT_DEFAULT = _default_project()

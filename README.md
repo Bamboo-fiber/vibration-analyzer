@@ -101,6 +101,24 @@ SNR    = 撞击峰 / 噪声
 
 ---
 
+## 命令速查（都在仓库根目录 `D:\dev\vibration-analyzer` 执行）
+
+| 要做的事 | 命令 | 作用对象 |
+|---|---|---|
+| 运行上位机源码 | `.\.venv\Scripts\python -m analyzer.main` | 电脑 |
+| 打包上位机 exe | `.\.venv\Scripts\python scripts\build.py --clean` | 电脑，产物 `dist\vibration-analyzer_v<版本>.exe` |
+| 上位机自检 | `.\.venv\Scripts\python tests\smoke.py` | 电脑 |
+| 下位机编译 | `.\scripts\idf.ps1 build` | 板子固件，产物 `firmware\esp32\build\esp32s3_imu_daq.bin` |
+| 下位机烧录 + 监视 | `.\scripts\idf.ps1 flash monitor` | 板子（默认 COM5） |
+| 下位机只监视 | `.\scripts\idf.ps1 monitor` | 板子（默认 COM5） |
+| 下位机换端口 | `.\scripts\idf.ps1 -Port COM7 flash monitor` | 板子 |
+
+- **上位机只有运行 / 打包，没有“烧写”**；pyinstaller 只为本机出 exe，不会碰电脑上的源码。
+- **只有下位机需要烧写**：`scripts\idf.ps1` 自动激活 ESP-IDF v5.4.5 并带 `-C firmware\esp32`，不用先 `cd`，也不用管当前 conda / .venv。默认端口 `COM5`（ESP32-S3 原生 USB Serial/JTAG）。
+- 用 VS Code 打开仓库根目录后，`终端 → 运行任务` 里也有 `Firmware: build`、`Firmware: flash + monitor (COM5)`、`Firmware: monitor (COM5)`。
+
+---
+
 ## 快速开始（Windows）
 
 > **路径必须是纯英文**（如 `D:\dev\vibration-analyzer`）。放在中文目录（包括桌面 `桌面`）或 OneDrive 同步目录下，ESP-IDF 的 `ccache` 会直接崩：
@@ -151,13 +169,25 @@ py -m venv .venv
 
 上位机只认兼容下限 `MIN_FW_VERSION`：低于它才提示重烧，上位机单独升补丁版不会误报。
 
+不用 `cd` 进固件目录，在仓库根目录就能烧（`scripts\idf.ps1` 会自动激活 IDF 环境并带上 `-C firmware\esp32`）：
+
 ```powershell
-# 激活 ESP-IDF v5.4.5（EIM 生成的脚本；本机 IDF 在 D:\esp\v5.4.5\esp-idf）
-. 'C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1'
-cd D:\dev\vibration-analyzer\firmware\esp32
-idf.py build                      # 只编译 → build\esp32s3_imu_daq.bin
-idf.py -p COM5 flash monitor      # 烧录 + 串口监视（端口按实际值改）
+.\scripts\idf.ps1 build                    # 只编译 → firmware\esp32\build\esp32s3_imu_daq.bin
+.\scripts\idf.ps1 flash monitor            # 烧录 + 串口监视，默认端口 COM5
+.\scripts\idf.ps1 -Port COM7 flash monitor # 端口不是 COM5 时显式指定
 ```
+
+也可以手动执行（效果相同）：
+
+```powershell
+. 'C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1'
+idf.py -C firmware\esp32 build
+idf.py -C firmware\esp32 -p COM5 flash monitor
+```
+
+VS Code 用仓库根目录打开时，`终端 → 运行任务` 里也有 `Firmware: build`、`Firmware: flash + monitor (COM5)`、`Firmware: monitor (COM5)` 三个现成任务。
+
+> **监视窗口全是乱码？** 不是烧录失败、也不是编码问题：固件默认（`CONFIG_IMU_USB_STREAM_DEFAULT_ON=y`）开机就把 IMU 二进制帧写到同一个 USB Serial/JTAG 口，串口监视器把 `A5 5A ...` 二进制当文本显示当然乱码。在监视窗口里盲打一行 `stream usb off` 回车，二进制停掉，控制台输出就正常了；重启后恢复默认开启。上位机「实时采集」需要的正是这个二进制流，开着上位机时它已经占用串口，监视器也连不上。
 
 ---
 

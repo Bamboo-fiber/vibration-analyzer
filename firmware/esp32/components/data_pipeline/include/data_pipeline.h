@@ -17,6 +17,15 @@ typedef struct {
     uint32_t usb_drops;
     uint32_t wifi_drops;
     uint32_t storage_drops;
+    uint32_t fifo_overruns;    /* sensor-side FIFO_OVR: samples the IMU dropped */
+    int fifo_level_max;        /* highest FIFO level seen (words, max 512) */
+    uint32_t fifo_words_read;  /* total FIFO words pulled out by the read loop */
+    uint32_t fifo_tag_gyro;    /* words tagged GYRO (0x01) */
+    uint32_t fifo_tag_xl;      /* words tagged XL (0x02) */
+    uint32_t fifo_tag_other;   /* words with any other tag → silently skipped */
+    uint32_t fifo_invalid_tags;/* same as tag_other, kept for the recovery path */
+    uint32_t fifo_stuck_events;/* read loop bailed out on all-invalid rounds */
+    uint32_t sensor_resets;    /* times the sensor was re-initialised */
     bool usb_stream_enabled;
     bool wifi_stream_enabled;
     bool storage_enabled;

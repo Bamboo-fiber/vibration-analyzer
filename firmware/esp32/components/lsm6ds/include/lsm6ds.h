@@ -50,6 +50,28 @@ esp_err_t lsm6ds_read_who_am_i(lsm6ds_handle_t handle, uint8_t *who_am_i);
 bool lsm6ds_fifo_is_enabled(lsm6ds_handle_t handle);
 int lsm6ds_fifo_read(lsm6ds_handle_t handle, lsm6ds_raw_data_t *out, int max_out);
 
+/* Number of times the sensor reported FIFO_OVR (FIFO full → samples lost).
+ * This is the only reliable drop counter: the ringbuffer drop counter in the
+ * pipeline only sees packets that never made it into the buffer. */
+uint32_t lsm6ds_fifo_overruns(lsm6ds_handle_t handle);
+
+/* Highest FIFO level (in words) observed so far. The LSM6DSO FIFO holds 512
+ * words; if this approaches that, the read loop is not keeping up. */
+int lsm6ds_fifo_level_max(lsm6ds_handle_t handle);
+
+/* Diagnostics: how many FIFO words carried each tag. Pairing only accepts
+ * GYRO (0x01) and XL (0x02); any other tag is silently skipped, so a mismatch
+ * between tag_count(1) and tag_count(2) points straight at dropped samples. */
+uint32_t lsm6ds_fifo_tag_count(lsm6ds_handle_t handle, int tag);
+uint32_t lsm6ds_fifo_words_read(lsm6ds_handle_t handle);
+
+/* Words whose tag was neither GYRO nor XL (dropped by the pairing loop), and
+ * how many times the read loop bailed out after two consecutive all-invalid
+ * rounds. A rising stuck count means the sensor stopped answering — the
+ * caller is expected to re-initialise the sensor. */
+uint32_t lsm6ds_fifo_invalid_tags(lsm6ds_handle_t handle);
+uint32_t lsm6ds_fifo_stuck_events(lsm6ds_handle_t handle);
+
 float lsm6ds_accel_lsb_to_g(lsm6ds_handle_t handle);
 float lsm6ds_gyro_lsb_to_dps(lsm6ds_handle_t handle);
 

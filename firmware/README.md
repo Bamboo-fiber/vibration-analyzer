@@ -1,17 +1,17 @@
 # 下位机（ESP32-S3 固件）
 
 跑在 MCU 上、被上位机通过串口或网络指挥的那一半。
-源码就在 `firmware/esp32/`，编译和烧写都在 WSL 里做；本文件是它的使用说明。
+源码就在 `firmware/esp32/`，编译和烧写都在 Windows 本机做；本文件是它的使用说明。
 
 ## 在哪里
 
 | | |
 |---|---|
 | 仓库 | <https://github.com/creality-shawn/vibration-analyzer>（上位机 + 固件同仓） |
-| 本地路径（WSL） | `~/projects/vibration-analyzer/firmware/esp32` |
+| 本地路径（Windows） | `D:\dev\vibration-analyzer\firmware\esp32` |
 | git 形态 | 普通目录：固件的提交历史用 subtree 并入了本仓库（见文末） |
 | 芯片 | ESP32-S3（原生 USB-Serial-JTAG + Wi-Fi） |
-| 工具链 | ESP-IDF v5.4.5，`source ~/.espressif/tools/activate_idf_v5.4.5.sh` |
+| 工具链 | ESP-IDF v5.4.5，激活脚本 `C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1` |
 | 固件版本 | `main/main.c` 的 `FW_VERSION`，当前 **2.3.4** |
 
 上位机只认兼容下限（`analyzer/config.py` 的 `MIN_FW_VERSION = "2.3.3"`）：
@@ -19,11 +19,20 @@
 
 ## 编译与烧写
 
-```bash
-source ~/.espressif/tools/activate_idf_v5.4.5.sh
-cd ~/projects/vibration-analyzer/firmware/esp32
-idf.py build
-idf.py -p /dev/ttyACM0 flash monitor      # 板子走原生 USB 时是 ttyACM0
+在仓库根目录跑（脚本自动激活 IDF 环境并切到固件工程，默认端口 COM5）：
+
+```powershell
+.\scripts\idf.ps1 build
+.\scripts\idf.ps1 flash monitor
+.\scripts\idf.ps1 -Port COM7 flash monitor    # 端口按实际值改
+```
+
+等同于手动：
+
+```powershell
+. 'C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1'
+idf.py -C firmware\esp32 build
+idf.py -C firmware\esp32 -p COM5 flash monitor
 ```
 
 上电会打印一行身份，用来确认到底烧进去没有：
@@ -39,6 +48,7 @@ VER fw=2.3.4 build=Dec 13 2026 18:42:10
 | 命令 | 作用 |
 |---|---|
 | `ver` | 打印固件版本与编译时间 |
+| `stream usb on\|off` | 开关 USB 二进制流（开机默认开） |
 | `cfg` | 打印当前采样率 / 量程（NVS 里的生效值） |
 | `cfg set odr=416 accfs=4 gyrfs=1000` | 一次性设置并落 NVS |
 | `cfg reset` | 恢复出厂默认（Kconfig 值） |
@@ -82,6 +92,11 @@ Kconfig（`sdkconfig.defaults`）只是**出厂默认值**；运行时下发过�
   串口会变成 Unknown 号，先 `usbipd unbind --busid <id>` 再插拔。
 - **同一个口只能被一个程序占用**：上位机开着「实时采集」时，串口终端连不上，
   反之亦然。
+- **串口监视器全是乱码**：正常现象。控制台和 USB 实时二进制流共用同一个
+  USB Serial/JTAG 口，固件默认开机就发 `A5 5A ...` 数据包，监视器把它当文本
+  解析就是乱码。烧录本身是成功的。想读控制台日志：在监视窗口盲打
+  `stream usb off` 回车（或先把 `CONFIG_IMU_USB_STREAM_DEFAULT_ON` 关掉重编），
+  重启后恢复默认开。
 
 ## 目录与 git
 

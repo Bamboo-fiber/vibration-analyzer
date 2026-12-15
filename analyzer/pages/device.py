@@ -22,7 +22,7 @@ __all__ = ["ImuDevicePanel"]
 
 
 class ImuDevicePanel(tk.Frame):
-    """「设备配置」页：读写工程 sdkconfig + 调用 WSL 里的 ESP-IDF 构建烧写。"""
+    """「设备配置」页：读写工程 sdkconfig + 在线读写设备参数。"""
 
     def __init__(self, master, viewer=None):
         super().__init__(master, bg="#f5f5f5")
@@ -92,7 +92,7 @@ class ImuDevicePanel(tk.Frame):
         # 采样率和量程已挪到上面的「在线配置」：它们现在存在设备 NVS 里，
         # 在这里改 sdkconfig 是不会生效的，只会误导人。真正只能编译期改的是
         # 芯片型号和 SPI / INT1 这几个硬件项。
-        box1 = ttk.LabelFrame(wrap, text=" 硬件（编译期：改完要在 WSL 手动烧写） ",
+        box1 = ttk.LabelFrame(wrap, text=" 硬件（编译期：改完需重新编译烧录） ",
                               padding=10)
         box1.grid(row=1, column=0, sticky="nsew", padx=(0, 10), pady=(0, 8))
         self.cb_chip = ttk.Combobox(box1, width=20, state="readonly",
@@ -484,7 +484,7 @@ class ImuDevicePanel(tk.Frame):
             messagebox.showwarning(
                 "Wi-Fi 在线配置",
                 "没读到 Wi-Fi 配置——固件可能还是旧版（没有 wifi 命令）。\n"
-                "需要先在 WSL 里构建烧写一次新版固件。", parent=self)
+                "需要先重新编译烧录一次新版固件（根目录运行 .\\scripts\\idf.ps1 flash）。", parent=self)
             self._log("[Wi-Fi] wifi 无响应：%r" % data[-200:])
             return
         self.var_wifi.set(bool(cfg["en"]))
@@ -674,7 +674,8 @@ class ImuDevicePanel(tk.Frame):
         messagebox.showinfo(
             "配置已写入",
             "已更新 sdkconfig。\n\n"
-            "芯片 / SPI / INT1 / USB 是编译期配置，要在 WSL 里手动构建烧写才生效。\n\n"
+            "芯片 / SPI / INT1 / USB 是编译期配置，要在电脑上重新编译烧录才生效"
+            "（仓库根目录运行 .\\scripts\\idf.ps1 flash monitor）。\n\n"
             "采样率 / 量程 用「在线配置」下发，Wi-Fi 参数用 Wi-Fi 区的"
             "「下发到设备」，都不用烧写（已存入设备 NVS）。",
             parent=self)
