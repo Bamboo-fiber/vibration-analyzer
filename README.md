@@ -24,7 +24,6 @@ vibration-analyzer/                 ← 仓库根（本机 D:\dev\vibration-anal
 │   ├── extras/                      ← 界面：每个页签一个文件（下面有对照表）
 │   └── ui/                         ← 窗口框架、通用控件、格式化、文案
 ├── firmware/
-│   ├── README.md                   ← 下位机说明：版本、烧写、控制台命令、协议、坑
 │   └── esp32/                      ← ESP32-S3 固件源码（本仓库跟踪，历史已并入）
 ├── scripts/                        ← build.py 打包 · deploy.py 安装 · wsl-portproxy.ps1
 ├── tests/smoke.py                  ← 自检：造日志 → 开窗 → 11 页签出图 → 算法抽查
@@ -160,23 +159,23 @@ py -m venv .venv
 
 ---
 
-## 和固件的关系
+## 下位机（ESP32-S3 固件）
 
-实时采集与在线配置需要板子里跑本仓库 `firmware/esp32/` 的固件。
+跑在 MCU 上、被上位机通过串口或网络指挥的那一半。源码在 `firmware/esp32/`，编译和烧写都在 Windows 本机做。实时采集与在线配置需要板子里跑的就是这份固件。
 
-固件侧的一切——版本号与烧写命令、`cfg` / `wifi` 控制台命令、NVS 布局、USB 批量包与 UDP 帧格式、ODR/量程合法值、usbipd 与 INT 线这些坑——见 **[`firmware/README.md`](firmware/README.md)**。
+| | |
+|---|---|
+| 仓库 | <https://github.com/Bamboo-fiber/vibration-analyzer>（上下位机同仓） |
+| 本地路径 | `D:\dev\vibration-analyzer\firmware\esp32` |
+| 芯片 | ESP32-S3（原生 USB-Serial-JTAG + Wi-Fi） |
+| 工具链 | ESP-IDF v5.4.5，激活脚本 `C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1` |
+| 固件版本 | `main/main.c` 的 `FW_VERSION`，当前 **2.3.4** |
 
-上位机只认兼容下限 `MIN_FW_VERSION`：低于它才提示重烧，上位机单独升补丁版不会误报。
+上位机只认兼容下限 `MIN_FW_VERSION`（`analyzer/config.py`，当前 `"2.3.3"`）：低于它才提示重烧，上位机单独升补丁版不会误报。
 
-不用 `cd` 进固件目录，在仓库根目录就能烧（`scripts\idf.ps1` 会自动激活 IDF 环境并带上 `-C firmware\esp32`）：
+### 编译与烧写
 
-```powershell
-.\scripts\idf.ps1 build                    # 只编译 → firmware\esp32\build\esp32s3_imu_daq.bin
-.\scripts\idf.ps1 flash monitor            # 烧录 + 串口监视，默认端口 COM5
-.\scripts\idf.ps1 -Port COM7 flash monitor # 端口不是 COM5 时显式指定
-```
-
-也可以手动执行（效果相同）：
+命令见上方「命令速查」：在仓库根目录跑 `.\scripts\idf.ps1 build` / `flash monitor` 即可，不用先 `cd` 进固件目录，也不用管当前是 conda 还是 .venv（脚本会自动激活 IDF 环境并带上 `-C firmware\esp32`，默认端口 COM5）。手动执行效果相同：
 
 ```powershell
 . 'C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1'
@@ -184,9 +183,74 @@ idf.py -C firmware\esp32 build
 idf.py -C firmware\esp32 -p COM5 flash monitor
 ```
 
-VS Code 用仓库根目录打开时，`终端 → 运行任务` 里也有 `Firmware: build`、`Firmware: flash + monitor (COM5)`、`Firmware: monitor (COM5)` 三个现成任务。
+用 VS Code 打开仓库根目录时，`终端 → 运行任务` 里也有 `Firmware: build`、`Firmware: flash + monitor (COM5)`、`Firmware: monitor (COM5)` 三个现成任务。
 
-> **监视窗口全是乱码？** 不是烧录失败、也不是编码问题：固件默认（`CONFIG_IMU_USB_STREAM_DEFAULT_ON=y`）开机就把 IMU 二进制帧写到同一个 USB Serial/JTAG 口，串口监视器把 `A5 5A ...` 二进制当文本显示当然乱码。在监视窗口里盲打一行 `stream usb off` 回车，二进制停掉，控制台输出就正常了；重启后恢复默认开启。上位机「实时采集」需要的正是这个二进制流，开着上位机时它已经占用串口，监视器也连不上。
+上电会打印一行身份，用来确认到底烧进去没有：
+
+```
+VER fw=2.3.4 build=Dec 13 2026 18:42:10
+```
+
+上位机在「设备配置」页连上后会读这行，版本不符就在状态栏提示。
+
+### 控制台命令
+
+| 命令 | 作用 |
+|---|---|
+| `ver` | 打印固件版本与编译时间 |
+| `stream usb on\|off` | 开关 USB 二进制流（开机默认开） |
+| `cfg` | 打印当前采样率 / 量程（NVS 里的生效值） |
+| `cfg set odr=416 accfs=4 gyrfs=1000` | 一次性设置并落 NVS |
+| `cfg reset` | 恢复出厂默认（Kconfig 值） |
+| `wifi` | 打印 Wi-Fi 配置与连接状态 |
+| `wifi set ssid=... pass=... ip=... port=5005 batch=20 enable=1` | 原子设置：先断开、等 idle、再写 NVS、重连 |
+
+`wifi set` 是**原子的**：一次改完再重连，避免连着发多条命令时在 connecting 状态改配置，触发 `ESP_ERR_WIFI_STATE` 卡死。
+
+量程与 ODR 的合法值：
+
+- ODR：`104 / 208 / 416 / 833 / 1666 / 3332 / 6664 Hz`（**最高 6664，不是 6667**）
+- 加速度：`2 / 4 / 8 / 16 g`
+- 陀螺：`250 / 500 / 1000 / 2000 °/s`
+
+### 两条数据通道
+
+| | USB（推荐） | Wi-Fi UDP |
+|---|---|---|
+| 帧头 | `A5 5A` | `AA 55` |
+| 结构 | `magic 2B + count 2B + t0 8B + period 4B + N×12B` | 32B 定长帧：`magic 2B + seq 2B + ts_us 8B + gyro 6B + accel 6B + flags 2B + crc16 2B + rsv 4B` |
+| 适用 | 高采样率、低抖动 | 免线缆，但丢包与抖动明显 |
+
+Wi-Fi 卡顿时先降负载：ODR 416 → 208、每包帧数 20 → 8。
+
+### NVS 持久化
+
+命名空间 `imu_cfg`：
+
+- `odr` / `accfs` / `gyrfs` — 采样率与量程
+- `ssid` / `pass` / `ip` / `port` / `batch` / `en` — Wi-Fi 六项
+
+Kconfig（`sdkconfig.defaults`）只是**出厂默认值**；运行时下发过的值优先，断电不丢，因此改参数不需要重烧，只有改固件逻辑才需要。
+
+### 已知坑
+
+- **监视窗口全是乱码**：正常现象，不是烧录失败、也不是编码问题。控制台和 USB 实时二进制流共用同一个 USB Serial/JTAG 口，固件默认（`CONFIG_IMU_USB_STREAM_DEFAULT_ON=y`）开机就把 `A5 5A ...` 数据包发出来，监视器把它当文本解析就是乱码。在监视窗口里盲打一行 `stream usb off` 回车（或先把 `CONFIG_IMU_USB_STREAM_DEFAULT_ON` 关掉重编），二进制停掉、控制台输出就正常了，重启后恢复默认开。上位机「实时采集」需要的正是这个二进制流。
+- **INT 中断线**：没有接 INT1 时要把 `IMU_INT1_GPIO` 设为 `-1` 走 FIFO 轮询；设成不存在的正 GPIO 会等 DRDY 超时，采样率掉到约 20 Hz。
+- **USB 被 usbipd 抢走**：Windows 上若 `usbipd list` 显示 `Shared(forced)`，串口会变成 Unknown 号，先 `usbipd unbind --busid <id>` 再插拔。
+- **同一个口只能被一个程序占用**：上位机开着「实时采集」时，串口终端连不上，反之亦然。
+
+### 固件的目录与 git
+
+`firmware/esp32/` 是**本仓库里的普通目录**，不是 submodule。固件原来是一个独立仓库，2.4.0 起它的提交历史用 git subtree（`read-tree --prefix`）并了进来：一条提交线里既有上位机的历史，也有固件的全部历史。
+
+这样做的原因很简单：一个目录里同时有上下位机，clone 一次就够，不用 `--recurse-submodules`；改完固件在根目录提交一次即可，不会再出现「固件指针忘了挪、别人拉到旧固件」这种问题。
+
+```bash
+git status                     # 上位机和固件都在这一条线里
+git log --oneline -5 -- firmware/esp32
+```
+
+固件的 `build/`、`sdkconfig`、`managed_components/`、`dependencies.lock` 都被**根目录**的 `.gitignore` 忽略——它们是本机编译产物，换台机器重新 `idf.py build` 即可，不进仓库。
 
 ---
 
@@ -194,9 +258,8 @@ VS Code 用仓库根目录打开时，`终端 → 运行任务` 里也有 `Firmw
 
 - [docs/manual.html](docs/manual.html) — 英文使用说明：界面逐项说明、在线配置流程、故障排查、版本记录
 - [docs/CHANGELOG.md](docs/CHANGELOG.md) — 英文版本变更历史
-- [firmware/README.md](firmware/README.md) — 下位机对接说明
 
-中文说明保留在本 README；文档、文件名、路径一律英文。
+下位机对接说明已并入本 README 的「下位机（ESP32-S3 固件）」一节。中文说明保留在本 README；文档、文件名、路径一律英文。
 
 ---
 
