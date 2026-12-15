@@ -533,7 +533,7 @@ usbipd detach --busid 1-4</code></pre>
 <tr><td><code>analyzer/dsp/</code></td><td>Eleven algorithm modules: basic processing, filters, wavelets, spectrum, mains cancellation, strain criteria, metrics, bed fitting, knee, probe features, offset</td></tr>
 <tr><td><code>analyzer/data/</code></td><td>Log parsing: primitives, five log models, loading and batch scanning</td></tr>
 <tr><td><code>analyzer/imu/</code></td><td>Device layer: frame protocol, local networking, serial / UDP sources, device parameters</td></tr>
-<tr><td><code>analyzer/pages/</code></td><td>One module per tab; waveform / table / statistics are mixins</td></tr>
+<tr><td><code>analyzer/extras/</code></td><td>One module per tab; waveform / table / statistics are mixins</td></tr>
 <tr><td><code>analyzer/ui/</code></td><td>Window frame, shared widgets, formatting, UI strings, lazy matplotlib import</td></tr>
 <tr><td><code>firmware/esp32/</code></td><td>ESP32-S3 firmware sources, merged into this repository together with their history</td></tr>
 <tr><td><code>firmware/README.md</code></td><td>Firmware notes: version, flashing, console commands, both data channels</td></tr>
@@ -541,7 +541,6 @@ usbipd detach --busid 1-4</code></pre>
 <tr><td><code>scripts/deploy.py</code></td><td>Installs it to <code>~/.local/bin</code> plus a desktop entry</td></tr>
 <tr><td><code>scripts/wsl-portproxy.ps1</code></td><td>Forwards UDP 5005 from the Windows host into WSL (run once, as administrator)</td></tr>
 <tr><td><code>tests/smoke.py</code></td><td>Self-check: synthetic log → window → all 11 tabs → algorithm spot checks</td></tr>
-<tr><td><code>tools/bst_zoft_viewer.py</code></td><td>Standalone helper: per-point <code>bst_zoft</code> curves and value distribution</td></tr>
 <tr><td><code>docs/</code></td><td>This manual and <code>CHANGELOG.md</code></td></tr>
 <tr><td><code>vibration-analyzer.spec</code></td><td>The only build spec; the version in the binary name is read from <code>analyzer/config.py</code></td></tr>
 <tr><td><code>vibration-analyzer.ico</code></td><td>Application icon (used by Windows builds)</td></tr>

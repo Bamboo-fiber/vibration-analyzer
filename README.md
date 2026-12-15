@@ -21,14 +21,13 @@ vibration-analyzer/                 ← 仓库根（本机 D:\dev\vibration-anal
 │   ├── dsp/                        ← 算法：滤波 / 频谱 / 小波 / 工频抵消 / 指标 / 网床 / 拐点 …
 │   ├── data/                       ← 日志解析：解析原语、5 个日志模型、加载与批量
 │   ├── imu/                        ← 设备对接：帧协议、本机网络、串口 / UDP 数据源、参数下发
-│   ├── pages/                      ← 界面：每个页签一个文件（下面有对照表）
+│   ├── extras/                      ← 界面：每个页签一个文件（下面有对照表）
 │   └── ui/                         ← 窗口框架、通用控件、格式化、文案
 ├── firmware/
 │   ├── README.md                   ← 下位机说明：版本、烧写、控制台命令、协议、坑
 │   └── esp32/                      ← ESP32-S3 固件源码（本仓库跟踪，历史已并入）
 ├── scripts/                        ← build.py 打包 · deploy.py 安装 · wsl-portproxy.ps1
 ├── tests/smoke.py                  ← 自检：造日志 → 开窗 → 11 页签出图 → 算法抽查
-├── tools/bst_zoft_viewer.py        ← 独立小工具
 ├── docs/                           ← manual.html（英文使用说明）、CHANGELOG.md
 ├── vibration-analyzer.spec         ← 唯一打包配置（版本号自动读 config.py）
 └── vibration-analyzer.ico          ← 图标（Windows 构建时才用）
@@ -38,7 +37,7 @@ vibration-analyzer/                 ← 仓库根（本机 D:\dev\vibration-anal
 
 | 想改的东西 | 打开 |
 |---|---|
-| 某个页签的界面 / 交互 | `analyzer/pages/<页签>.py` |
+| 某个页签的界面 / 交互 | `analyzer/extras/<页签>.py` |
 | 滤波、频谱、指标等算法 | `analyzer/dsp/` 对应文件 |
 | 日志格式识别 | `analyzer/data/parse.py` |
 | 串口 / UDP 采集、下发参数 | `analyzer/imu/` |
@@ -49,18 +48,18 @@ vibration-analyzer/                 ← 仓库根（本机 D:\dev\vibration-anal
 
 | 页签 | 文件 | 类 |
 |---|---|---|
-| 波形 | `analyzer/pages/wave.py` | `WavePageMixin` |
-| 数据表 | `analyzer/pages/table.py` | `TablePageMixin` |
-| 统计 | `analyzer/pages/stat.py` | `StatPageMixin` |
-| 计算 | `analyzer/pages/calc.py` | `CalcPanel` |
-| 拐点 | `analyzer/pages/knee.py` | `KneePanel` |
-| 频谱 | `analyzer/pages/spectrum.py` | `SpectrumPanel` |
-| 时间 | `analyzer/pages/timeline.py` | `TimePanel` |
-| 网床 | `analyzer/pages/mesh.py` | `MeshPanel` |
-| 筛选 | `analyzer/pages/filter.py` | `FilterPanel` |
-| 偏移 | `analyzer/pages/bst.py` | `BstPanel` |
-| 设备配置 | `analyzer/pages/device.py` | `ImuDevicePanel` |
-| 实时采集（嵌在「波形」页内） | `analyzer/pages/live.py` | `ImuLivePanel` |
+| 波形 | `analyzer/extras/wave.py` | `WavePageMixin` |
+| 数据表 | `analyzer/extras/table.py` | `TablePageMixin` |
+| 统计 | `analyzer/extras/stat.py` | `StatPageMixin` |
+| 计算 | `analyzer/extras/calc.py` | `CalcPanel` |
+| 拐点 | `analyzer/extras/knee.py` | `KneePanel` |
+| 频谱 | `analyzer/extras/spectrum.py` | `SpectrumPanel` |
+| 时间 | `analyzer/extras/timeline.py` | `TimePanel` |
+| 网床 | `analyzer/extras/mesh.py` | `MeshPanel` |
+| 筛选 | `analyzer/extras/filter.py` | `FilterPanel` |
+| 偏移 | `analyzer/extras/bst.py` | `BstPanel` |
+| 设备配置 | `analyzer/extras/device.py` | `ImuDevicePanel` |
+| 实时采集（嵌在「波形」页内） | `analyzer/extras/live.py` | `ImuLivePanel` |
 
 前三个做成 Mixin（它们要读写主窗口的当前块、当前日志、画布、工具栏），在 `analyzer/app.py` 里混入 `AnalyzerWindow`。其余九页是独立 `tk.Frame` 子类，第一次切到该页才创建。窗口公共部分在 `analyzer/ui/shell.py`。
 

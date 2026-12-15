@@ -11,7 +11,7 @@
   app.py     主窗口 AnalyzerWindow
   config.py  版本号、配色、正则、协议常量
   ui/        窗口框架、通用控件、格式化
-  pages/     每个页签一个模块
+  extras/     每个页签一个模块
   data/      日志数据模型、解析与加载
   dsp/       信号处理算法（滤波、频谱、小波、指标、网床、拐点）
   imu/       IMU 协议、串口 / UDP 数据源、设备参数

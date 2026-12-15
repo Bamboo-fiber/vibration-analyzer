@@ -18,15 +18,15 @@ from analyzer.ui import mpl as _mpl
 from analyzer.config import (
     APP_TITLE, BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES, UI_FONT)
 from analyzer.data.loader import FolderLog, load_log, scan_log_folder
-from analyzer.pages.bst import BstPanel
-from analyzer.pages.calc import CalcPanel
-from analyzer.pages.device import ImuDevicePanel
-from analyzer.pages.filter import FilterPanel
-from analyzer.pages.knee import KneePanel
-from analyzer.pages.live import ImuLivePanel
-from analyzer.pages.mesh import MeshPanel
-from analyzer.pages.spectrum import SpectrumPanel
-from analyzer.pages.timeline import TimePanel
+from analyzer.extras.bst import BstPanel
+from analyzer.extras.calc import CalcPanel
+from analyzer.extras.device import ImuDevicePanel
+from analyzer.extras.filter import FilterPanel
+from analyzer.extras.knee import KneePanel
+from analyzer.extras.live import ImuLivePanel
+from analyzer.extras.mesh import MeshPanel
+from analyzer.extras.spectrum import SpectrumPanel
+from analyzer.extras.timeline import TimePanel
 from analyzer.ui.kit import ToolTip, fit_geometry, setup_ttk_style
 from analyzer.ui.labels import VIEW_ITEMS, VIEW_LABEL
 from analyzer.ui.pointdrop import PointDrop
