@@ -67,6 +67,7 @@ struct lsm6ds_dev_s {
     uint32_t words_read;         /* 累计从 FIFO 读出的 word 数 */
     uint32_t fifo_invalid_tags;  /* tag 既不是 GYRO 也不是 XL 的 word 数 */
     uint32_t fifo_stuck_events;  /* 连续读不到有效 tag 而提前退出的次数 */
+    uint8_t who_am_i;            /* init 时读到的 WHO_AM_I，status 直接用这个缓存值 */
     int16_t pend_g[3];
     int16_t pend_a[3];
 };
@@ -221,6 +222,9 @@ esp_err_t lsm6ds_init(const lsm6ds_config_t *cfg, lsm6ds_handle_t *out_handle)
         lsm6ds_deinit(dev);
         return ret;
     }
+    /* 缓存下来：采集任务在另一颗核上轮询同一条 SPI 总线，status 再去实时读
+     * WHO_AM_I 会和它撞车（spi_device_polling_transmit 不是线程安全的）。 */
+    dev->who_am_i = who;
 
     uint8_t exp = expected_who_am_i(cfg->model);
     if (who != exp) {
@@ -480,6 +484,12 @@ uint32_t lsm6ds_fifo_invalid_tags(lsm6ds_handle_t handle)
 uint32_t lsm6ds_fifo_stuck_events(lsm6ds_handle_t handle)
 {
     return handle ? handle->fifo_stuck_events : 0;
+}
+
+/* init 时读到的 WHO_AM_I 缓存值。不碰 SPI，可在任何任务里安全调用。 */
+uint8_t lsm6ds_who_am_i_cached(lsm6ds_handle_t handle)
+{
+    return handle ? handle->who_am_i : 0x00;
 }
 
 float lsm6ds_accel_lsb_to_g(lsm6ds_handle_t handle)

@@ -81,6 +81,12 @@ uint32_t lsm6ds_fifo_words_read(lsm6ds_handle_t handle);
 uint32_t lsm6ds_fifo_invalid_tags(lsm6ds_handle_t handle);
 uint32_t lsm6ds_fifo_stuck_events(lsm6ds_handle_t handle);
 
+/* WHO_AM_I as read at init, cached. Does not touch SPI, so it is safe to call
+ * from any task while the acquisition loop is polling the bus. Use this for
+ * status output; lsm6ds_read_who_am_i() is for probing a sensor that is not
+ * being acquired. */
+uint8_t lsm6ds_who_am_i_cached(lsm6ds_handle_t handle);
+
 float lsm6ds_accel_lsb_to_g(lsm6ds_handle_t handle);
 float lsm6ds_gyro_lsb_to_dps(lsm6ds_handle_t handle);
 

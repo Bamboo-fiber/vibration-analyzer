@@ -414,9 +414,9 @@ void data_pipeline_get_stats(int idx, data_pipeline_stats_t *out)
     out->fifo_invalid_tags = lsm6ds_fifo_invalid_tags(c->imu);
     out->fifo_stuck_events = lsm6ds_fifo_stuck_events(c->imu);
     out->sensor_resets = c->sensor_resets;
-    /* 每 3 ms 一次的 stuck 重置会把 WHO_AM_I 读爆，这里只在调用时读一次。 */
-    uint8_t who = 0;
-    out->who_am_i = (lsm6ds_read_who_am_i(c->imu, &who) == ESP_OK) ? who : 0xEE;
+    /* WHO_AM_I 用 init 时的缓存值：采集任务在另一颗核上轮询同一条 SPI 总线，
+     * 这里实时读会和它撞车（polling transmit 不是线程安全的）。 */
+    out->who_am_i = lsm6ds_who_am_i_cached(c->imu);
     out->temp_c = c->temp_c;
     out->temp_valid = c->temp_valid;
     out->usb_stream_enabled = s_usb_en;

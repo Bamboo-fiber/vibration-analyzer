@@ -9,6 +9,7 @@
 #include "esp_netif.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "driver/gpio.h"
 
 #include "lsm6ds.h"
 #include "data_pipeline.h"
@@ -67,6 +68,12 @@ static bool imu_answers(lsm6ds_handle_t h)
     }
     return (who != 0x00 && who != 0xFF);
 }
+
+/* 开机时第二颗 IMU 的探测结果，留给 status / probe 命令复述。
+ * 启动日志走 UART0（GPIO43/44），USB 口上只有二进制数据流，所以排查硬件时
+ * 看不到那句 warning —— 把结果存下来，随时能问。 */
+static int     s_imu2_probe_ret = -1;   /* lsm6ds_init 返回值；未探测为 -1 */
+static uint8_t s_imu2_probe_who = 0x00; /* 读到的 WHO_AM_I；读失败记 0x00 */
 
 /* ------------------------------------------------------------------ *
  * Runtime configuration, persisted in NVS.
@@ -505,6 +512,123 @@ static lsm6ds_model_t get_configured_imu_model(void)
 #endif
 }
 
+#ifdef CONFIG_IMU2_ENABLE
+/* 开机时实际带了几颗，probe 用它判断要不要重新探测。 */
+static int s_n_imus = 1;
+
+/* 重新探测第二颗 IMU（SPI3），只读不接管。
+ *
+ * 排查接线时最有用的一句信息：init 失败、还是 init 成功但 WHO_AM_I 读回空。
+ * 前者多半是 CS/MISO 没接对，后者通常是 MISO 悬空或没共地。烧录口（USB）上看
+ * 不到启动日志，所以把这件事做成随时能问的命令。
+ *
+ * 只在第二颗没被采集接管时允许跑：已经在采集中途重 init 会把 FIFO 配置清掉。 */
+static void imu2_probe(void)
+{
+    if (s_n_imus >= 2) {
+        printf("IMU2 already running in the pipeline — nothing to probe.\n");
+        return;
+    }
+
+    lsm6ds_config_t cfg2 = {
+        .spi_host     = (CONFIG_IMU2_SPI_HOST == 3) ? SPI3_HOST : SPI2_HOST,
+        .mosi_gpio    = CONFIG_IMU2_SPI_MOSI_GPIO,
+        .miso_gpio    = CONFIG_IMU2_SPI_MISO_GPIO,
+        .sclk_gpio    = CONFIG_IMU2_SPI_SCLK_GPIO,
+        .cs_gpio      = CONFIG_IMU2_SPI_CS_GPIO,
+        .int1_gpio    = CONFIG_IMU2_INT1_GPIO,
+        .spi_clock_hz = CONFIG_IMU_SPI_CLOCK_MHZ * 1000 * 1000,
+        .model        = get_configured_imu_model(),
+        .odr_hz       = s_cfg_odr,
+        .accel_fs_g   = s_cfg_afs,
+        .gyro_fs_dps  = s_cfg_gfs,
+    };
+
+    printf("IMU2 probe: SPI%d SCLK=%d MOSI=%d MISO=%d CS=%d\n",
+           CONFIG_IMU2_SPI_HOST, CONFIG_IMU2_SPI_SCLK_GPIO, CONFIG_IMU2_SPI_MOSI_GPIO,
+           CONFIG_IMU2_SPI_MISO_GPIO, CONFIG_IMU2_SPI_CS_GPIO);
+
+    lsm6ds_handle_t h = NULL;
+    esp_err_t ret = lsm6ds_init(&cfg2, &h);
+    printf("IMU2 probe: lsm6ds_init = %s\n", esp_err_to_name(ret));
+
+    if (ret == ESP_OK && h != NULL) {
+        uint8_t who = 0;
+        esp_err_t wr = lsm6ds_read_who_am_i(h, &who);
+        printf("IMU2 probe: WHO_AM_I read = %s, value = 0x%02X\n",
+               esp_err_to_name(wr), who);
+        if (wr != ESP_OK) {
+            printf("  -> SPI read failed: check MISO (GPIO%d) and CS (GPIO%d).\n",
+                   CONFIG_IMU2_SPI_MISO_GPIO, CONFIG_IMU2_SPI_CS_GPIO);
+        } else if (who == 0x00 || who == 0xFF) {
+            printf("  -> bus reads all-0/all-1: MISO not driven. Check MISO wiring,\n"
+                   "     common GND, and 3.3V on the second sensor.\n");
+        } else {
+            printf("  -> sensor answers. Power-cycle (or reset) to start capturing it.\n");
+        }
+        lsm6ds_deinit(h);
+    } else {
+        printf("  -> init failed before WHO_AM_I: check CS (GPIO%d) and SPI bus pins.\n",
+               CONFIG_IMU2_SPI_CS_GPIO);
+    }
+}
+
+/* 引脚电平诊断：把 SPI3 四个脚当普通 GPIO 读一遍。
+ *
+ * WHO_AM_I 读回全 0 有两种完全不同的原因，光看寄存器值分不出来：
+ *   - MISO 悬空（线没接/接错）：引脚没有驱动源，靠内部上下拉读到的值会跟着
+ *     我们给的上下拉走；
+ *   - MISO 被拉死（短路、没供电、共地没接）：读到的值不随上下拉变化。
+ * 这里分别开内部上拉和下拉各读一次，两者读数不同说明引脚是浮空的，相同说明
+ * 外部有东西在驱动它。
+ *
+ * 只在第二颗没被采集接管时允许跑。跑完会把引脚留给下一次 probe 重新配置。 */
+static void imu2_pin_test(void)
+{
+    if (s_n_imus >= 2) {
+        printf("IMU2 already running in the pipeline — skipping pin test.\n");
+        return;
+    }
+
+    struct { const char *name; int gpio; } pins[4] = {
+        { "SCLK", CONFIG_IMU2_SPI_SCLK_GPIO },
+        { "MOSI", CONFIG_IMU2_SPI_MOSI_GPIO },
+        { "MISO", CONFIG_IMU2_SPI_MISO_GPIO },
+        { "CS  ", CONFIG_IMU2_SPI_CS_GPIO   },
+    };
+
+    printf("IMU2 pin test (SPI3 pins read as plain GPIO):\n");
+    for (int i = 0; i < 4; i++) {
+        int g = pins[i].gpio;
+        gpio_set_direction(g, GPIO_MODE_INPUT);
+
+        gpio_set_pull_mode(g, GPIO_PULLUP_ONLY);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        int up = gpio_get_level(g);
+
+        gpio_set_pull_mode(g, GPIO_PULLDOWN_ONLY);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        int dn = gpio_get_level(g);
+
+        const char *verdict;
+        if (up == 1 && dn == 0) {
+            verdict = "floating (follows pull-up/pull-down) — likely not connected";
+        } else if (up == 0 && dn == 0) {
+            verdict = "held LOW — shorted to GND, or sensor unpowered / no common ground";
+        } else {
+            verdict = "held HIGH — driven by something (sensor SDO or a pull-up)";
+        }
+        printf("  %s GPIO%-2d  pull-up=%d  pull-down=%d  -> %s\n",
+               pins[i].name, g, up, dn, verdict);
+
+        gpio_set_pull_mode(g, GPIO_FLOATING);
+        gpio_reset_pin(g);
+    }
+    printf("  (MISO held LOW or floating both point at the MISO/SDO wire;\n"
+           "   MISO held HIGH with a real sensor means it is alive but CS never asserts.)\n");
+}
+#endif
+
 static void print_help(void)
 {
     printf("\n=== ESP32-S3 IMU DAQ Console ===\n"
@@ -531,6 +655,8 @@ static void print_help(void)
            "  rm <filename>          Remove stored file\n"
            "  dump <filename>        Dump binary file to stdout\n"
            "  status                 Show pipeline statistics (one block per sensor)\n"
+           "  probe                  Re-probe the second IMU on SPI3 and report what answered\n"
+           "  probe pins             Read the SPI3 pins as plain GPIO (floating vs held)\n"
            "  ping                   Host heartbeat (silent: no reply, keeps the stream clean)\n"
            "  ver                    Show firmware version and build time\n"
            "  help                   Show this help\n"
@@ -629,9 +755,22 @@ static void handle_command(char *line)
             printf("HOST=%s (last ping %lld ms ago)\n",
                    host_is_connected() ? "LINKED" : "--", age_ms);
         }
+#ifdef CONFIG_IMU2_ENABLE
+        if (s_n_imus < 2) {
+            printf("IMU2 boot probe: init=%s WHO_AM_I=0x%02X (not in use — run 'probe' to retry)\n",
+                   (s_imu2_probe_ret < 0) ? "not attempted" : esp_err_to_name((esp_err_t)s_imu2_probe_ret),
+                   s_imu2_probe_who);
+        }
+#endif
     } else if (strcmp(line, "ping") == 0) {
         /* 静默：只记时间戳，不回显任何东西（见文件头的说明）。 */
         s_last_ping_us = esp_timer_get_time();
+#ifdef CONFIG_IMU2_ENABLE
+    } else if (strcmp(line, "probe") == 0) {
+        imu2_probe();
+    } else if (strcmp(line, "probe pins") == 0) {
+        imu2_pin_test();
+#endif
     } else if (strcmp(line, "ver") == 0) {
         fw_print();
     } else if (strcmp(line, "help") == 0) {
@@ -760,8 +899,14 @@ void app_main(void)
         cfg2.int1_gpio = CONFIG_IMU2_INT1_GPIO;
 
         esp_err_t ret2 = lsm6ds_init(&cfg2, &imus[1]);
+        uint8_t who2 = 0;
+        bool who2_ok = (ret2 == ESP_OK) && (lsm6ds_read_who_am_i(imus[1], &who2) == ESP_OK);
+        s_imu2_probe_ret = (int)ret2;
+        s_imu2_probe_who = who2_ok ? who2 : 0x00;
+
         if (ret2 == ESP_OK && imu_answers(imus[1])) {
             n_imus = 2;
+            s_n_imus = 2;
             ESP_LOGI(TAG, "second IMU on SPI%d (SCLK=%d MOSI=%d MISO=%d CS=%d)",
                      CONFIG_IMU2_SPI_HOST, CONFIG_IMU2_SPI_SCLK_GPIO,
                      CONFIG_IMU2_SPI_MOSI_GPIO, CONFIG_IMU2_SPI_MISO_GPIO,
@@ -778,6 +923,11 @@ void app_main(void)
             } else {
                 ESP_LOGW(TAG, "second IMU not available (%s) — running with one sensor",
                          esp_err_to_name(ret2));
+            }
+            /* init 成功但芯片不应答时，句柄和 SPI 设备还挂在总线上：必须摘掉，
+             * 否则 probe 再探测会撞上"设备已存在"，重新接线后也认不出来。 */
+            if (imus[1] != NULL) {
+                lsm6ds_deinit(imus[1]);
             }
             imus[1] = NULL;
         }
