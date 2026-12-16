@@ -10,8 +10,10 @@
 static const char *TAG = "data_pipeline";
 
 /* 两颗传感器同跑时 USB 流量翻倍（6664 Hz 下 12 B × 6664 × 2 ≈ 160 KB/s），
- * 缓冲从 128 KB 提到 256 KB，保住原来 ~1.6 s 的余量。 */
+ * 缓冲上限给到 256 KB；实际大小按开机时的可用堆动态定（见 data_pipeline_init），
+ * 因为这块板子开机只有 ~265 KB 堆，写死 256 KB 会直接 ESP_ERR_NO_MEM。 */
 #define RB_USB_SIZE      (256 * 1024)
+#define RB_USB_MIN       (64 * 1024)
 #define RB_WIFI_SIZE     (32 * 512)    /* 512 frames */
 #define RB_STORAGE_SIZE  (32 * 1024)   /* 1024 frames = 32 KB buffer for Flash writes */
 #define FIFO_BATCH       128
@@ -330,12 +332,30 @@ esp_err_t data_pipeline_init(lsm6ds_handle_t *imus, int n_sensors,
     s_odr_hz = odr_hz;
     s_use_drdy = use_drdy_int;
 
-    s_rb_usb = xRingbufferCreate(RB_USB_SIZE, RINGBUF_TYPE_BYTEBUF);
+    /* USB 缓冲按可用堆定大小：最多吃掉一半堆（后面还要建任务、Wi-Fi 缓冲），
+     * 至少留 RB_USB_MIN；一次分配失败就折半重试，绝不因为缓冲开不出来而 abort
+     * ——那会让整块板子陷入重启循环，连控制台都进不去。 */
+    size_t free_heap = esp_get_free_heap_size();
+    size_t usb_sz = RB_USB_SIZE;
+    if (usb_sz > free_heap / 2) {
+        usb_sz = free_heap / 2;
+    }
+    if (usb_sz < RB_USB_MIN) {
+        usb_sz = RB_USB_MIN;
+    }
+    s_rb_usb = xRingbufferCreate(usb_sz, RINGBUF_TYPE_BYTEBUF);
+    while (s_rb_usb == NULL && usb_sz > RB_USB_MIN) {
+        usb_sz /= 2;
+        s_rb_usb = xRingbufferCreate(usb_sz, RINGBUF_TYPE_BYTEBUF);
+    }
     s_rb_wifi = xRingbufferCreate(RB_WIFI_SIZE, RINGBUF_TYPE_BYTEBUF);
     s_rb_storage = xRingbufferCreate(RB_STORAGE_SIZE, RINGBUF_TYPE_BYTEBUF);
 
     ESP_RETURN_ON_FALSE(s_rb_usb && s_rb_wifi && s_rb_storage, ESP_ERR_NO_MEM,
                         TAG, "failed to create ringbuffers");
+    ESP_LOGI(TAG, "ringbuffers: USB %u KB (free heap at init %u KB), WiFi %u B, storage %u B",
+             (unsigned)(usb_sz / 1024), (unsigned)(free_heap / 1024),
+             (unsigned)RB_WIFI_SIZE, (unsigned)RB_STORAGE_SIZE);
     return ESP_OK;
 }
 

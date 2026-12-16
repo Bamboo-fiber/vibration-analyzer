@@ -303,8 +303,8 @@ esp_err_t oled_flush(void)
 }
 
 /* ---- 三个现成画面 ----
- * 版面：第 0-1 页放大字状态（REC / IDLE），第 3 / 4 页两颗温度。
- * 每个函数只清自己那一块，互不覆盖，调用方画完统一 oled_flush()。 */
+ * 版面：第 0-1 页放大字状态（REC / IDLE），第 3 / 4 页两颗温度，第 6 页上位机
+ * 连接状态。每个函数只清自己那一块，互不覆盖，调用方画完统一 oled_flush()。 */
 
 void oled_show_boot(const char *fw_version)
 {
@@ -357,6 +357,15 @@ void oled_show_temp(int idx, float temp_c, bool valid)
     oled_draw_text(16, page, line, 1);
 }
 
+void oled_show_host(bool connected)
+{
+    if (!s_ready) {
+        return;
+    }
+    clear_rect(0, 6 * 8, OLED_W, 8);     /* 第 6 页整块 */
+    oled_draw_text(16, 6, connected ? "HOST LINKED" : "HOST --", 1);
+}
+
 #else  /* !CONFIG_IMU_OLED_ENABLE —— 整套编译掉，调用方不用判宏 */
 
 esp_err_t oled_init(void)                 { return ESP_ERR_NOT_SUPPORTED; }
@@ -377,5 +386,6 @@ void      oled_show_temp(int idx, float temp_c, bool valid)
 {
     (void)idx; (void)temp_c; (void)valid;
 }
+void      oled_show_host(bool connected)      { (void)connected; }
 
 #endif  /* CONFIG_IMU_OLED_ENABLE */

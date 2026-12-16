@@ -56,6 +56,10 @@ void oled_show_status(bool recording);
 /* 第 idx 颗传感器的温度，固定画在第 3 / 4 页。valid 为 false 时显示 --.-。 */
 void oled_show_temp(int idx, float temp_c, bool valid);
 
+/* 上位机连接状态，固定画在第 6 页：HOST LINKED / HOST --。
+ * 由调用方根据心跳时间戳判断，这里只负责画。 */
+void oled_show_host(bool connected);
+
 #ifdef __cplusplus
 }
 #endif

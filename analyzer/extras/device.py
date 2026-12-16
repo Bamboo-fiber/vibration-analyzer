@@ -17,7 +17,7 @@ from analyzer.imu.device import (
     IMU_ODR_STEPS, IMU_PROJECT_DEFAULT, ImuSdkConfig, imu_usbipd, imu_usbipd_busid,
 )
 from analyzer.imu.net import imu_list_ports, imu_local_ipv4_async
-from analyzer.imu.sources import imu_open_serial
+from analyzer.imu.sources import ImuHeartbeat, imu_open_serial
 
 __all__ = ["ImuDevicePanel"]
 
@@ -30,6 +30,7 @@ class ImuDevicePanel(tk.Frame):
         self.viewer = viewer
         self.project = tk.StringVar(value=IMU_PROJECT_DEFAULT)
         self.link = None
+        self.hb = None          # 心跳线程：连着设备时每秒 ping 一次
         self._build()
         self._load_config(silent=True)
         self._scan_ports()
@@ -250,13 +251,38 @@ class ImuDevicePanel(tk.Frame):
             self.link.read(65536)       # 丢掉停流前已经进缓冲的数据
         except Exception:                               # noqa: BLE001
             pass
+        # 连上就开始报活：固件屏幕上的 HOST LINKED 靠这个心跳（见 ImuHeartbeat）
+        self._start_heartbeat()
         self.btn_conn.configure(state="disabled")
         self.btn_disc.configure(state="normal")
         self.cb_port.configure(state="disabled")
         self.lbl_dev.configure(text="已连接 %s" % port, foreground="#1a6b2f")
         self._query_cfg()
 
+    def _start_heartbeat(self):
+        if self.link is None:
+            return
+        self._stop_heartbeat()
+        try:
+            self.hb = ImuHeartbeat(self.link)
+            self.hb.start()
+        except Exception as e:                          # noqa: BLE001
+            self.hb = None
+            self._log("[心跳] 启动失败：%s" % e)
+
+    def _stop_heartbeat(self):
+        hb = self.hb
+        self.hb = None
+        if hb is not None:
+            hb.stop()
+            try:
+                hb.join(0.6)
+            except Exception:                           # noqa: BLE001
+                pass
+
     def _disconnect(self):
+        # 先停心跳再关口：否则线程会往已经关掉的句柄上写
+        self._stop_heartbeat()
         if self.link is not None:
             try:
                 self.link.write(b"stream usb on\r\n")    # 把数据流还回去

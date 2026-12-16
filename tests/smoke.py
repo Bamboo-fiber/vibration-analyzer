@@ -214,6 +214,63 @@ def main():
     win.destroy()
     root.destroy()
 
+    print("[6] 实时页：频谱视图 + 心跳")
+    from analyzer.extras.live import ImuLivePanel
+    from analyzer.imu.sources import ImuHeartbeat
+
+    def _spectrum_view():
+        """灌一段 50 Hz 正弦，切到频谱视图：主峰必须落在 50 Hz 附近。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 4096
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            acc = [(int(1000 * np.sin(2 * np.pi * 50 * i / rate)), 0, 0)
+                   for i in range(n)]
+            p._sink([(i & 0xFFFF, int(ts[i]), acc[i], (0, 0, 0), 0, 0)
+                     for i in range(n)], 0)
+            p._redraw()
+            assert p.axes["ax"].get_xlim()[1] == 0.0        # 波形：横轴到 0
+            p._set_view("频谱")
+            p._redraw()
+            x, y = p.lines["ax"].get_data()
+            assert x.size, "频谱没画出曲线"
+            j = int(np.argmax(y))
+            assert abs(float(x[j]) - 50.0) < 2.0, float(x[j])
+            assert p.axes["ax"].get_ylim()[0] == 0.0        # 幅值从 0 起
+            p._set_view("波形")
+            p._redraw()
+            assert p.axes["ax"].get_xlim()[1] == 0.0        # 切回来要恢复
+            p.shutdown()
+            return "主峰 %.1f Hz，幅值 %.3f g" % (float(x[j]), float(y[j]))
+        finally:
+            r.destroy()
+
+    def _heartbeat():
+        """心跳线程：按间隔写 ping，stop 后必须退出。"""
+        class _Link:
+            def __init__(self):
+                self.writes = []
+
+            def write(self, data):
+                self.writes.append(data)
+
+        link = _Link()
+        hb = ImuHeartbeat(link, interval=0.2)
+        hb.start()
+        time.sleep(0.7)
+        hb.stop()
+        hb.join(1.0)
+        assert not hb.is_alive(), "心跳线程没退出"
+        assert link.writes and all(w == b"ping\r\n" for w in link.writes)
+        assert 2 <= len(link.writes) <= 5, len(link.writes)
+        return "%.1f s 内发了 %d 次 ping" % (0.7, len(link.writes))
+
+    check("频谱视图", _spectrum_view)
+    check("上位机心跳", _heartbeat)
+
     print()
     if FAILS:
         print("失败 %d 项：%s" % (len(FAILS), "、".join(FAILS)))

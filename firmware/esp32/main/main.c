@@ -31,6 +31,44 @@ static void fw_print(void)
 }
 
 /* ------------------------------------------------------------------ *
+ * Host link heartbeat.
+ *
+ * ESP32-S3 的 USB Serial/JTAG 外设不暴露 DTR/RTS，usb_serial_jtag_is_connected()
+ * 也只能看到「USB 总线上有没有主机」，判断不出上位机有没有打开串口。所以改成
+ * 由上位机每秒发一行 ping：超过 HOST_TIMEOUT_US 没收到就算断开，屏幕据此显示
+ * HOST LINKED / HOST --。
+ *
+ * ping **故意不回显**：控制台和二进制数据流共用同一个 USB 口，回一行 PONG 会
+ * 把 A5 5A 数据包搅乱。
+ * ------------------------------------------------------------------ */
+#define HOST_TIMEOUT_US  2500000
+
+static volatile int64_t s_last_ping_us = 0;
+
+static bool host_is_connected(void)
+{
+    int64_t last = s_last_ping_us;
+    return (last != 0) && ((esp_timer_get_time() - last) < HOST_TIMEOUT_US);
+}
+
+/* 这颗传感器真的在总线上吗？
+ *
+ * lsm6ds_init 对 WHO_AM_I 不符只告警不报错（以前单颗调试时要的就是这个行为），
+ * 所以「init 成功」不等于「硬件在」。读回 0x00 / 0xFF 或读失败就当没接：
+ * 不拦住的话采集任务会去轮询一颗不存在的传感器，status 也会显示 SENSORS=2。 */
+static bool imu_answers(lsm6ds_handle_t h)
+{
+    uint8_t who = 0;
+    if (h == NULL) {
+        return false;
+    }
+    if (lsm6ds_read_who_am_i(h, &who) != ESP_OK) {
+        return false;
+    }
+    return (who != 0x00 && who != 0xFF);
+}
+
+/* ------------------------------------------------------------------ *
  * Runtime configuration, persisted in NVS.
  *
  * ODR and full-scale used to be compile-time only, so every change meant a
@@ -493,6 +531,7 @@ static void print_help(void)
            "  rm <filename>          Remove stored file\n"
            "  dump <filename>        Dump binary file to stdout\n"
            "  status                 Show pipeline statistics (one block per sensor)\n"
+           "  ping                   Host heartbeat (silent: no reply, keeps the stream clean)\n"
            "  ver                    Show firmware version and build time\n"
            "  help                   Show this help\n"
            "\n"
@@ -582,6 +621,17 @@ static void handle_command(char *line)
         for (int i = 0; i < n; i++) {
             print_sensor_status(i);
         }
+        int64_t last = s_last_ping_us;
+        if (last == 0) {
+            printf("HOST=-- (no ping yet)\n");
+        } else {
+            long long age_ms = (long long)((esp_timer_get_time() - last) / 1000);
+            printf("HOST=%s (last ping %lld ms ago)\n",
+                   host_is_connected() ? "LINKED" : "--", age_ms);
+        }
+    } else if (strcmp(line, "ping") == 0) {
+        /* 静默：只记时间戳，不回显任何东西（见文件头的说明）。 */
+        s_last_ping_us = esp_timer_get_time();
     } else if (strcmp(line, "ver") == 0) {
         fw_print();
     } else if (strcmp(line, "help") == 0) {
@@ -613,6 +663,8 @@ static void oled_task(void *arg)
     (void)arg;
     bool last_rec = false;
     bool status_drawn = false;
+    bool last_host = false;
+    bool host_drawn = false;
     int64_t last_temp_us = 0;
 
     oled_show_boot(FW_VERSION);
@@ -627,6 +679,15 @@ static void oled_task(void *arg)
             oled_show_status(rec);
             last_rec = rec;
             status_drawn = true;
+            dirty = true;
+        }
+
+        /* 上位机是否还连着：只看心跳时间戳，不碰串口、不碰 SPI。 */
+        bool host = host_is_connected();
+        if (!host_drawn || host != last_host) {
+            oled_show_host(host);
+            last_host = host;
+            host_drawn = true;
             dirty = true;
         }
 
@@ -699,7 +760,7 @@ void app_main(void)
         cfg2.int1_gpio = CONFIG_IMU2_INT1_GPIO;
 
         esp_err_t ret2 = lsm6ds_init(&cfg2, &imus[1]);
-        if (ret2 == ESP_OK) {
+        if (ret2 == ESP_OK && imu_answers(imus[1])) {
             n_imus = 2;
             ESP_LOGI(TAG, "second IMU on SPI%d (SCLK=%d MOSI=%d MISO=%d CS=%d)",
                      CONFIG_IMU2_SPI_HOST, CONFIG_IMU2_SPI_SCLK_GPIO,
@@ -708,8 +769,16 @@ void app_main(void)
         } else {
             /* 第二颗没接好不算致命：固件照常带第一颗跑，status 会显示 SENSORS=1，
              * 屏幕上第二行温度是 --.-。接好线重新上电即可，不需要改配置。 */
-            ESP_LOGW(TAG, "second IMU not available (%s) — running with one sensor",
-                     esp_err_to_name(ret2));
+            if (ret2 == ESP_OK) {
+                ESP_LOGW(TAG, "second IMU did not answer WHO_AM_I — check SPI%d wiring "
+                              "(SCLK=%d MOSI=%d MISO=%d CS=%d) and 3.3V/GND",
+                         CONFIG_IMU2_SPI_HOST, CONFIG_IMU2_SPI_SCLK_GPIO,
+                         CONFIG_IMU2_SPI_MOSI_GPIO, CONFIG_IMU2_SPI_MISO_GPIO,
+                         CONFIG_IMU2_SPI_CS_GPIO);
+            } else {
+                ESP_LOGW(TAG, "second IMU not available (%s) — running with one sensor",
+                         esp_err_to_name(ret2));
+            }
             imus[1] = NULL;
         }
     }

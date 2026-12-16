@@ -18,13 +18,14 @@ from tkinter import filedialog, messagebox, ttk
 from analyzer.ui import mpl as _mpl
 
 from analyzer.config import BAR_BG, IMU_COLORS, IMU_TITLES, UI_FONT
+from analyzer.dsp.spectrum import _amplitude_spectrum
 from analyzer.imu.device import (
     IMU_ACCEL_LSB_MG, IMU_GYRO_LSB_MDPS, IMU_PROJECT_DEFAULT, ImuSdkConfig,
 )
 from analyzer.imu.net import imu_list_ports, imu_local_ipv4_async
 from analyzer.imu.protocol import IMU_CH_KEYS
 from analyzer.imu.sources import (
-    ImuDemoSource, ImuSerialSource, ImuUdpSource, imu_open_serial,
+    ImuDemoSource, ImuHeartbeat, ImuSerialSource, ImuUdpSource, imu_open_serial,
 )
 from analyzer.ui.kit import sync_canvas_size
 
@@ -152,6 +153,14 @@ class ImuLivePanel(tk.Frame):
               1000.0, 2000.0, 2500.0),
     }
     Y_INIT = {"a": 1.0, "g": 20.0}
+    # ---- 频谱视图 ----
+    SPEC_MAX_N = 8192      # 一次 FFT 最多用多少点（2 的幂，rfft 更快）
+    SPEC_INIT = 0.05       # 频谱 y 轴初始上限（幅值，单位和通道一致）
+    SPEC_STEPS = tuple(m * (10.0 ** k) for k in range(-5, 4) for m in (1.0, 2.0, 5.0))
+    # 「自动」频率上限时用的档位：取刚好盖住奈奎斯特频率的那一档，
+    # 带滞回（超出 5% 才升、低于 60% 才降），否则采样率估算的微小抖动
+    # 会让底图每帧重建。
+    SPEC_FMAX_STEPS = (50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0)
     # 换 y 轴档位时只重画那一个子图：子图区域四周留出的像素（放刻度文字）。
     PAD_L, PAD_R, PAD_T, PAD_B = 70, 8, 6, 30
     AX_CACHE_MAX = 48     # 子图底图缓存条数上限（每条约 0.5 MB）
@@ -176,6 +185,7 @@ class ImuLivePanel(tk.Frame):
         self.source = None
         self.serial_link = None
         self.serial_worker = None
+        self.hb = None              # 心跳线程（串口采集时每秒 ping 一次）
         self.recording = False
         self._csv_fh = None
         self._csv_w = None
@@ -188,8 +198,10 @@ class ImuLivePanel(tk.Frame):
         self.rate_est = 0.0
         self.console_q = queue.Queue()
         self._bg = None             # 缓存的整图底图（copy_from_bbox）
-        self._bg_win = None         # 底图对应的 x 轴时间窗
-        self._ylim = {}             # 各通道当前 y 轴档位
+        self._bg_key = None         # 底图对应的 x 轴设定 ("wave", 时间窗) / ("spec", 频率上限)
+        self._ylim = {}             # 各通道当前 y 轴档位（波形，对称 ±）
+        self._sylim = {}            # 各通道当前 y 轴档位（频谱，0~上限）
+        self._spec_fmax_cur = None  # 「自动」频率上限当前落在哪一档
         self._low_since = {}        # 各通道数据开始持续低于当前档的时间
         self._drawn_rev = -1        # 上次真正重画时的写入计数
         self._title_lbls = {}
@@ -205,6 +217,8 @@ class ImuLivePanel(tk.Frame):
         self.serial_port = tk.StringVar(value="")
         self.baud = tk.StringVar(value="921600")
         self.window_s = tk.StringVar(value="5")
+        self.view_mode = tk.StringVar(value="波形")     # 波形 / 频谱
+        self.fmax = tk.StringVar(value="自动")          # 频谱横轴上限（Hz）
         self.accel_fs = tk.IntVar(value=8)
         self.gyro_fs = tk.IntVar(value=2000)
         self.odr = tk.IntVar(value=416)
@@ -288,6 +302,20 @@ class ImuLivePanel(tk.Frame):
                      values=(250, 500, 1000, 2000)).pack(side=tk.LEFT, padx=(2, 2),
                                                           pady=4)
         lab(rng, "°/s", pad=(0, 14))
+        # 波形 / 频谱切换：频谱用同一批子图，只是换横轴和纵轴含义，
+        # 底图缓存机制完全复用。
+        lab(rng, "视图", pad=(0, 0))
+        for _mode in ("波形", "频谱"):
+            ttk.Radiobutton(rng, text=_mode, value=_mode,
+                            variable=self.view_mode,
+                            command=self._set_view).pack(side=tk.LEFT,
+                                                         padx=(2, 2), pady=3)
+        lab(rng, "频率上限", pad=(8, 0))
+        self.cb_fmax = ttk.Combobox(
+            rng, textvariable=self.fmax, width=6, state="readonly",
+            values=("自动", "100", "200", "500", "1000", "2000"))
+        self.cb_fmax.pack(side=tk.LEFT, padx=(2, 2), pady=4)
+        self.cb_fmax.bind("<<ComboboxSelected>>", lambda e: self._on_fmax())
         lab(rng, "", fg="#0969da")
         self._ip_lbl = rng.winfo_children()[-1]
         self._ip_lbl.configure(textvariable=self.ip_hint)
@@ -396,6 +424,7 @@ class ImuLivePanel(tk.Frame):
         try:
             self.canvas.draw()
             self._bg = self.canvas.copy_from_bbox(self.fig.bbox)
+            self._bg_key = self._x_key(self._win())
             self._place_titles()
         except Exception:                               # noqa: BLE001
             pass
@@ -629,43 +658,33 @@ class ImuLivePanel(tk.Frame):
         ln2.set_data(*keep2)
         return reg
 
-    def _pick_bound(self, ch, lo, hi, now):
-        """按档位选 y 轴半径（对称 ±）；只有真换档才要求重建底图。
+    def _pick_step(self, key, need, now, steps, store):
+        """按档位选 y 轴上限；只有真换档才要求重建底图。
 
         升档：数据峰值超出当前档就立刻升到刚好覆盖它的档位（绝不因为
             某一帧安静而马上降回去）。
         降档：数据持续落在当前档 35% 以下达 DOWNGRADE_HOLD 秒才降到刚好
             覆盖数据的档位。这样甩动时峰值忽大忽小不会让底图每帧重建。
-        返回 (档位, 是否需要重建底图)。
+        返回 (档位, 是否需要重建底图)。store 是 {通道: 当前档位}，
+        波形和频谱各用各的（波形对称 ±，频谱是 0~上限）。
         """
-        steps = self.Y_STEPS["a" if ch[0] == "a" else "g"]
-        need = max(abs(lo), abs(hi)) * 1.08
-        cur = self._ylim.get(ch)
-        if cur is None:
+        cur = store.get(key)
+        if cur is None or need > cur:
             step = steps[-1]
             for s in steps:
                 if s >= need:
                     step = s
                     break
-            self._ylim[ch] = step
-            self._low_since.pop(ch, None)
-            return step, True
-        if need > cur:
-            step = steps[-1]
-            for s in steps:
-                if s >= need:
-                    step = s
-                    break
-            self._ylim[ch] = step
-            self._low_since.pop(ch, None)
+            store[key] = step
+            self._low_since.pop(key, None)
             return step, True
         # 数据在当前档里：判断是否持续安静到可以降档
         if need > cur * 0.35:
-            self._low_since.pop(ch, None)
+            self._low_since.pop(key, None)
             return cur, False
-        t0 = self._low_since.get(ch)
+        t0 = self._low_since.get(key)
         if t0 is None:
-            self._low_since[ch] = now
+            self._low_since[key] = now
             return cur, False
         if now - t0 < self.DOWNGRADE_HOLD:
             return cur, False
@@ -674,20 +693,119 @@ class ImuLivePanel(tk.Frame):
             if s >= need:
                 step = s
                 break
-        self._ylim[ch] = step
-        self._low_since.pop(ch, None)
+        store[key] = step
+        self._low_since.pop(key, None)
         return step, True
+
+    def _pick_bound(self, ch, lo, hi, now):
+        """波形视图的 y 轴半径（对称 ±）。"""
+        steps = self.Y_STEPS["a" if ch[0] == "a" else "g"]
+        need = max(abs(lo), abs(hi)) * 1.08
+        return self._pick_step(ch, need, now, steps, self._ylim)
+
+    def _spectrum_of(self, y, rate):
+        """最近一段的单边幅值谱：返回 (频率 Hz, 幅值)，峰值处读数≈该分量幅值。
+
+        只取 2 的幂个点（rfft 对 2 的幂最快），并把点数压在 SPEC_MAX_N 以内，
+        12 个通道每帧算一遍也只要一两毫秒。窗口用汉宁、去均值，和「频谱」页
+        同一套算法（analyzer.dsp.spectrum._amplitude_spectrum）。
+        """
+        n = y.size
+        if n < 64 or rate <= 0:
+            return np.empty(0), np.empty(0)
+        nfft = 1 << int(np.floor(np.log2(n)))
+        nfft = min(nfft, self.SPEC_MAX_N)
+        return _amplitude_spectrum(y[-nfft:], rate, "汉宁", "mean")
+
+    def _spec_fmax(self, rate):
+        """频谱横轴上限：手动选了就是那个值；「自动」取盖住奈奎斯特频率的档位。"""
+        sel = self.fmax.get()
+        if sel != "自动":
+            try:
+                return float(sel)
+            except ValueError:
+                pass
+        nyq = max(1.0, rate / 2.0)
+        cur = self._spec_fmax_cur
+        if cur is not None and nyq <= cur * 1.05 and nyq >= cur * 0.6:
+            return cur                       # 滞回：估算抖动不该让横轴来回跳
+        fmax = self.SPEC_FMAX_STEPS[-1]
+        for s in self.SPEC_FMAX_STEPS:
+            if s >= nyq:
+                fmax = s
+                break
+        if fmax > nyq * 1.3:                 # 档位比奈奎斯特大太多：右半张图会是空的
+            fmax = float(np.ceil(nyq / 10.0) * 10.0)
+        self._spec_fmax_cur = fmax
+        return fmax
+
+    def _x_key(self, win):
+        """当前横轴设定：波形是时间窗，频谱是频率上限。底图按它缓存。"""
+        if self.view_mode.get() == "频谱":
+            return ("spec", self._spec_fmax_cur)
+        return ("wave", win)
+
+    def _win(self):
+        try:
+            return max(1.0, float(self.window_s.get()))
+        except (ValueError, tk.TclError):
+            return 5.0
+
+    def _set_view(self, mode=None):
+        """波形 / 频谱切换：换横轴含义、纵轴含义，作废所有底图缓存。"""
+        if mode is not None and mode != self.view_mode.get():
+            self.view_mode.set(mode)
+        self._reset_axes()
+
+    def _on_fmax(self):
+        """改了频率上限：只换横轴，不动 y 轴档位。"""
+        self._spec_fmax_cur = None
+        if self.view_mode.get() == "频谱":
+            fmax = self._spec_fmax(self.rate_est or float(self.odr.get()))
+            for ch in IMU_CH_KEYS:
+                self.axes[ch].set_xlim(0.0, fmax)
+        self._bg = None
+        self._bg_key = None
+        self._ax_cache.clear()
+        self._drawn_rev = -1
+        self._static_redraw()
+
+    def _reset_axes(self):
+        """按当前视图（波形 / 频谱）重置坐标轴，并作废所有底图缓存。"""
+        spec = self.view_mode.get() == "频谱"
+        win = self._win()
+        if spec and self._spec_fmax_cur is None:
+            self._spec_fmax(self.rate_est or float(self.odr.get()))
+        for ch in IMU_CH_KEYS:
+            self.lines[ch].set_data([], [])
+            self.lines2[ch].set_data([], [])
+            ax = self.axes[ch]
+            if spec:
+                ax.set_xlim(0.0, self._spec_fmax_cur or 100.0)
+                ax.set_ylim(0.0, self.SPEC_INIT)
+                ax.set_xlabel("频率 (Hz)", fontsize=8)
+            else:
+                init = self.Y_INIT["a" if ch[0] == "a" else "g"]
+                ax.set_ylim(-init, init)
+                ax.set_xlim(-win, 0.0)
+                ax.set_xlabel("", fontsize=8)
+        self._ylim = {}
+        self._sylim = {}
+        self._low_since = {}
+        self._ax_cache.clear()
+        self._bg = None
+        self._bg_key = None
+        self._drawn_rev = -1
+        self._static_redraw()
 
     def _redraw(self):
         t_start = time.perf_counter()
-        try:
-            win = max(1.0, float(self.window_s.get()))
-        except (ValueError, tk.TclError):
-            win = 5.0
+        win = self._win()
+        spec = self.view_mode.get() == "频谱"
         with self.lock:
             if not (self._rings[0].n or self._rings[1].n):
                 return
-            if (self._bg is not None and self._bg_win == win
+            if (self._bg is not None and self._bg_key == self._x_key(win)
                     and self._rev == self._drawn_rev):
                 return                       # 没有新数据，别空转重画
             # 采样率从最近 128 个时间戳现估，不依赖界面上的 ODR（NVS 里的实际
@@ -697,6 +815,8 @@ class ImuLivePanel(tk.Frame):
             if rate <= 0:
                 rate = max(self.rate_est, float(self.odr.get()), 100.0)
             take = min(self.CAP, int(win * rate * 1.25) + 128)
+            if spec:
+                take = min(take, self.SPEC_MAX_N)
             segs = []
             for ring in self._rings:                 # 持锁只做这两次数组拷贝
                 t, vals = ring.read(take)
@@ -706,12 +826,24 @@ class ImuLivePanel(tk.Frame):
                 else:
                     segs.append((t, vals))
         self.rate_est = rate if rate > 0 else self.rate_est
+        now = time.time()
+        if spec:
+            fmax = self._spec_fmax(rate)
+            xkey = ("spec", fmax)
+            pairs, pairs2, titles, last, changed = self._prep_spectrum(
+                segs, rate, fmax, now)
+        else:
+            xkey = ("wave", win)
+            pairs, pairs2, titles, last, changed = self._prep_wave(segs, now)
+        self._paint(pairs, pairs2, titles, last, changed, xkey, now, t_start)
+
+    def _prep_wave(self, segs, now):
+        """波形视图：每通道一条 min/max 包络曲线 + min/max/均值标题。"""
         pairs = {}        # 第一颗
         pairs2 = {}       # 第二颗
         titles = {}
         last = {}
         changed_chs = []
-        now = time.time()
         for i, ch in enumerate(IMU_CH_KEYS):
             unit = "g" if ch[0] == "a" else "°/s"
             fmt = "%.3f" if ch[0] == "a" else "%.1f"
@@ -744,14 +876,69 @@ class ImuLivePanel(tk.Frame):
             last[ch] = float(ys[0][-1]) if ys[0].size else None
             pairs[ch] = self._envelope(segs[0][0], ys[0], self.PLOT_BUCKETS)
             pairs2[ch] = self._envelope(segs[1][0], ys[1], self.PLOT_BUCKETS)
-        need_full = (self._bg is None or self._bg_win != win)
-        if self._bg_win != win:
+        return pairs, pairs2, titles, last, changed_chs
+
+    def _prep_spectrum(self, segs, rate, fmax, now):
+        """频谱视图：每通道一条幅值谱 + 主峰频率/幅值标题。"""
+        pairs = {}
+        pairs2 = {}
+        titles = {}
+        last = {}
+        changed_chs = []
+        for i, ch in enumerate(IMU_CH_KEYS):
+            unit = "g" if ch[0] == "a" else "°/s"
+            fmt = "%.4f" if ch[0] == "a" else "%.2f"
+            ys = [seg[1][:, i] if seg[1].size else np.empty(0) for seg in segs]
+            peaks = []
+            curves = []
+            for y in ys:
+                f, a = self._spectrum_of(y, rate)
+                if f.size:
+                    m = f <= fmax
+                    f, a = f[m], a[m]
+                    if a.size:
+                        j = int(np.argmax(a))
+                        peaks.append((float(f[j]), float(a[j])))
+                        curves.append(self._envelope(f, a, self.PLOT_BUCKETS))
+                        continue
+                peaks.append(None)
+                curves.append((f, a))
+            have = [p for p in peaks if p is not None]
+            if have:
+                need = max(p[1] for p in have) * 1.15
+                bound, changed = self._pick_step(ch, need, now,
+                                                 self.SPEC_STEPS, self._sylim)
+                if changed:
+                    changed_chs.append(ch)
+                    self.axes[ch].set_ylim(0.0, bound)
+            title = "%s 频谱" % IMU_TITLES[ch]
+            if peaks[0] is not None:
+                title = ("%s 频谱    主峰 %.1f Hz  幅值 %s %s"
+                         % (IMU_TITLES[ch], peaks[0][0], fmt % peaks[0][1], unit))
+            if peaks[1] is not None:
+                title += "  |  IMU2 主峰 %.1f Hz %s" % (peaks[1][0],
+                                                       fmt % peaks[1][1])
+            titles[ch] = title
+            last[ch] = float(ys[0][-1]) if ys[0].size else None
+            pairs[ch], pairs2[ch] = curves
+        return pairs, pairs2, titles, last, changed_chs
+
+    def _paint(self, pairs, pairs2, titles, last, changed_chs, xkey, now,
+               t_start):
+        """底图 + 局部 blit：两种视图共用，只是传进来的曲线和横轴设定不同。"""
+        need_full = (self._bg is None or self._bg_key != xkey)
+        if self._bg_key != xkey:
+            kind, val = xkey
             for ch in IMU_CH_KEYS:
-                self.axes[ch].set_xlim(-win, 0.0)
-            self._bg_win = win
+                if kind == "spec":
+                    self.axes[ch].set_xlim(0.0, val)
+                else:
+                    self.axes[ch].set_xlim(-val, 0.0)
+            self._bg_key = xkey
         if need_full:
-            # 整图重建（窗口缩放 / 改时间窗 / 首次）：必须先把曲线清空再 draw，
-            # 否则旧曲线会被烧进底图，之后每帧都在旧波形上叠新波形（残影）。
+            # 整图重建（窗口缩放 / 改时间窗 / 切换视图 / 首次）：必须先把曲线
+            # 清空再 draw，否则旧曲线会被烧进底图，之后每帧都在旧波形上叠新
+            # 波形（残影）。
             for ch in IMU_CH_KEYS:
                 self.lines[ch].set_data([], [])
                 self.lines2[ch].set_data([], [])
@@ -762,11 +949,12 @@ class ImuLivePanel(tk.Frame):
             self.canvas.restore_region(self._bg)
             if changed_chs:
                 # 换 y 轴档：只重画受影响的那几个子图（~23 ms/个），并且按
-                # (通道, 档位, 时间窗, 画布尺寸) 缓存，档位来回跳时直接贴图。
+                # (通道, 视图, 档位, 横轴设定, 画布尺寸) 缓存，档位来回跳时直接贴图。
                 cv = self.canvas.get_tk_widget()
                 size = (cv.winfo_width(), cv.winfo_height())
+                store = self._sylim if xkey[0] == "spec" else self._ylim
                 for ch in changed_chs:
-                    key = (ch, self._ylim[ch], win, size)
+                    key = (ch, xkey[0], store.get(ch), xkey, size)
                     reg = self._ax_cache.get(key)
                     if reg is None:
                         reg = self._capture_axes_bg(ch)
@@ -888,6 +1076,10 @@ class ImuLivePanel(tk.Frame):
                     self.serial_worker = ImuSerialSource(self.serial_link,
                                                          self._sink)
                     self.serial_worker.start()
+                # 采集期间持续报活：固件屏幕上的 HOST LINKED 靠这个心跳。
+                if self.hb is None or not self.hb.is_alive():
+                    self.hb = ImuHeartbeat(self.serial_link)
+                    self.hb.start()
                 self.source = None
             else:
                 self.source = ImuDemoSource(self.odr.get(), self._sink)
@@ -907,6 +1099,15 @@ class ImuLivePanel(tk.Frame):
 
     def _stop(self):
         self.collecting = False
+        # 心跳要先停：下面会关掉串口句柄，线程再往里写就报错了
+        hb = self.hb
+        self.hb = None
+        if hb is not None:
+            hb.stop()
+            try:
+                hb.join(0.6)
+            except Exception:                           # noqa: BLE001
+                pass
         src = self.source
         self.source = None
         if src is not None:
@@ -939,26 +1140,11 @@ class ImuLivePanel(tk.Frame):
             self.drops = 0
             self.bad_crc = 0
             self._last_rx = 0.0
-        try:
-            win = max(1.0, float(self.window_s.get()))
-        except (ValueError, tk.TclError):
-            win = 5.0
         for k in IMU_CH_KEYS:
-            self.lines[k].set_data([], [])
-            self.lines2[k].set_data([], [])
             self.readout[k].set("--")
             self._title_lbls[k].config(text=IMU_TITLES[k])
-            init = self.Y_INIT["a" if k[0] == "a" else "g"]
-            self.axes[k].set_ylim(-init, init)
-            self.axes[k].set_xlim(-win, 0.0)
-        self._ylim = {}
-        self._low_since = {}
         self._lbl_t = 0.0
-        self._ax_cache.clear()
-        self._bg = None
-        self._bg_win = win
-        self._drawn_rev = -1
-        self._static_redraw()
+        self._reset_axes()              # 按当前视图重置坐标轴 + 作废底图
 
     def _open_csv(self, path):
         """打开 CSV 并写表头。返回是否成功。"""

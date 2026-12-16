@@ -31,10 +31,47 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.0 — 2026-12-16 · live spectrum + host heartbeat
+
+`APP_VERSION` 2.5.1 → **2.6.0**. `FW_VERSION` stays **2.4.0** (hardware revision unchanged), but the
+firmware gained a `ping` command and two crash fixes found while flashing it for the first time.
+
+**Host (`analyzer/`)**
+
+- **Live spectrum.** The live panel gained a 波形 / 频谱 switch: the same six subplots swap their axes
+  (time → frequency, ±value → 0…amplitude) and the titles report the dominant frequency and amplitude
+  per sensor. It reuses `dsp.spectrum._amplitude_spectrum` (Hann, mean removal), so it matches the
+  offline 频谱 tab. The frequency span follows the measured sample rate by default (hysteresis keeps
+  the cached background from being rebuilt on every frame) or can be pinned to 100 / 200 / 500 /
+  1000 / 2000 Hz.
+- **Host heartbeat.** While the host holds the serial port — live capture, or the device page
+  connected — it sends `ping` once a second (`ImuHeartbeat` in `imu/sources.py`). The firmware shows
+  `HOST LINKED` / `HOST --` on the OLED from that; ESP32-S3's USB Serial/JTAG exposes no DTR/RTS, so
+  the firmware cannot detect an opened port by itself. Serial writes now share a lock so the
+  heartbeat cannot interleave with a command.
+- `tests/smoke.py` covers the spectrum view (a 50 Hz tone must peak at 50 Hz) and the heartbeat
+  thread.
+
+**Firmware (`firmware/esp32/`)**
+
+- New silent `ping` command (no echo, so it cannot corrupt the binary stream) plus a `HOST=` line in
+  `status` and a sixth OLED row.
+- **Fix: boot-time crash loop.** The USB ring buffer was hard-coded to 256 KB, but the board has only
+  ~265 KB of heap at boot, so `data_pipeline_init` returned `ESP_ERR_NO_MEM` and `ESP_ERROR_CHECK`
+  aborted — the board rebooted forever and the console never came up (host writes just blocked). The
+  buffer is now sized from the free heap (at most half, at least 64 KB) and halves on failure.
+- **Fix: absent sensor counted as present.** `lsm6ds_init` only warns on a WHO_AM_I mismatch, so a
+  missing second sensor was still handed to the pipeline. Sensors that do not answer (0x00 / 0xFF /
+  read error) are now left out; the firmware runs with one sensor and names the SPI3 pins in the log.
+
+Verified on hardware (COM5, flashed): `SENSORS=1`, IMU1 `WHO_AM_I=0x6C`, `FIFO_OVR=0`, 22.8 °C, and
+`HOST=--` flipping to `HOST=LINKED` after a `ping`. The second sensor did not answer on SPI3
+(`WHO_AM_I=0x00`) — wiring still to be checked.
+
 ### Unreleased — dual IMU + OLED status display
 
-Firmware `FW_VERSION` 2.3.4 → **2.4.0**; the host parser and live panel follow. `APP_VERSION` is
-unchanged at 2.5.1 — bump it when the release is cut.
+Firmware `FW_VERSION` 2.3.4 → **2.4.0**; the host parser and live panel follow. The host half of this
+work ships with `APP_VERSION` **2.6.0** above.
 
 **Firmware (`firmware/esp32/`)**
 
