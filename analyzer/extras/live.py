@@ -186,6 +186,13 @@ class ImuLivePanel(tk.Frame):
         self.serial_link = None
         self.serial_worker = None
         self.hb = None              # 心跳线程（串口采集时每秒 ping 一次）
+        # 开串口 + 停流问量程要一秒多，停采集要 join 三个线程——都放后台，
+        # 主线程只等队列。_starting / _closing 期间串口仍被占着，
+        # 「设备配置」页靠 busy 属性判断能不能连。
+        self._startq = queue.Queue()
+        self._starting = False
+        self._closing = False
+        self._start_gen = 0         # 连接请求代号：停止时 +1，过期的后台结果直接作废
         self.recording = False
         self._csv_fh = None
         self._csv_w = None
@@ -558,10 +565,14 @@ class ImuLivePanel(tk.Frame):
                     self._rev += 1
                     self._last_rx = time.time()
             if self.recording and rows:
-                with self._csv_lock:
-                    if self._csv_w is not None:
-                        self._csv_w.writerows(rows)
-                        self._csv_rows += len(rows)
+                try:
+                    with self._csv_lock:
+                        if self._csv_w is not None:
+                            self._csv_w.writerows(rows)
+                            self._csv_rows += len(rows)
+                except Exception:                       # noqa: BLE001
+                    # 主线程刚好在收尾关文件：这一批丢掉，别把采集线程带崩。
+                    pass
         elif drops:
             with self.lock:
                 self.drops += int(drops)
@@ -569,6 +580,7 @@ class ImuLivePanel(tk.Frame):
     def _tick(self):
         t0 = time.perf_counter()
         try:
+            self._poll_start()           # 后台连接串口的结果搬回主线程
             if self.collecting:
                 self._refresh_scales()      # 主线程取量程，供采集线程用
                 self._redraw()
@@ -1019,16 +1031,29 @@ class ImuLivePanel(tk.Frame):
                           % (self.bad_crc, saved,
                              self._draw_ms, self._full_rebuilds))
 
-    def _sync_from_device(self, link):
-        """问固件要它当前真正生效的 ODR / 量程。
+    @property
+    def busy(self):
+        """串口是否正被本页占用（含后台连接中 / 收尾中）。"""
+        return bool(self.collecting or self._starting or self._closing)
+
+    @staticmethod
+    def _ask_cfg(link):
+        """停流 → 问固件要它当前真正生效的 ODR / 量程。
 
         sdkconfig 只是编译期默认值，设备上以 NVS 里存的为准。在线改过量程却
         不同步的话，波形会拿旧系数去换算，数值看着就不对。
+
+        全程只碰串口、不碰 tkinter，所以能在后台线程里跑。返回 (odr, afs, gfs)
+        或 None。
         """
         try:
             link.write(b"stream usb off\r\n")
             time.sleep(0.15)
-            link.read(65536)              # 丢掉停流前已经进缓冲的数据
+            # 驱动缓冲有 1 MB，双 IMU 全速时能堆几十 KB；只 read 一次不够，
+            # 剩下的二进制会被下面当成文本回显扫一遍，既慢又解析不出 CFG 行。
+            end = time.time() + 0.4
+            while time.time() < end and link.read(65536):
+                pass
             link.write(b"cfg\r\n")
             buf = bytearray()
             end = time.time() + 1.0
@@ -1038,41 +1063,104 @@ class ImuLivePanel(tk.Frame):
                     time.sleep(0.02)
                     continue
                 buf.extend(chunk)
-            m = re.search(rb"CFG\s+odr=(\d+)\s+accfs=(\d+)\s+gyrfs=(\d+)",
-                          bytes(buf))
-            if not m:
-                return False
-            odr, afs, gfs = (int(m.group(i)) for i in (1, 2, 3))
-            self.odr.set(odr)
-            if afs in IMU_ACCEL_LSB_MG:
-                self.accel_fs.set(afs)
-            if gfs in IMU_GYRO_LSB_MDPS:
-                self.gyro_fs.set(gfs)
-            self._asc = IMU_ACCEL_LSB_MG.get(self.accel_fs.get(), 0.244) / 1000.0
-            self._gsc = IMU_GYRO_LSB_MDPS.get(self.gyro_fs.get(), 70.0) / 1000.0
-            return True
+                m = re.search(
+                    rb"CFG\s+odr=(\d+)\s+accfs=(\d+)\s+gyrfs=(\d+)",
+                    bytes(buf))
+                if m:
+                    return tuple(int(m.group(i)) for i in (1, 2, 3))
         except Exception:                               # noqa: BLE001
-            return False
+            return None
+        return None
 
     def _start(self):
         mode = self.transport.get()
         self._refresh_scales()
         self._clear()
-        self.collecting = True
         self._last_rate_t = time.time()
         self._last_rate_n = 0
+        if mode == "USB 串口":
+            if self._closing:
+                messagebox.showwarning("请稍候", "上一次采集还在收尾（串口正在释放），"
+                                       "马上再点一次即可。", parent=self)
+                return
+            # 已经在采（没点过停止）：直接复用，别重新开串口
+            if (self.serial_worker is not None and self.serial_worker.is_alive()
+                    and self.serial_link is not None):
+                self._begin(mode)
+                return
+            port = self.serial_port.get().strip()
+            if not port:
+                messagebox.showwarning("无法开始采集",
+                                       "请先选择串口（点「刷新」可重新枚举）",
+                                       parent=self)
+                return
+            # 开串口 + 停流问量程最多一秒多，放后台线程，界面不能冻住
+            self.btn_start.configure(state="disabled")
+            self.btn_stop.configure(state="normal")
+            self.stat_run.set("正在连接 %s …" % port)
+            self._starting = True
+            self._start_gen += 1
+            threading.Thread(target=self._start_serial_bg,
+                             args=(port, self._start_gen), daemon=True).start()
+            return
+        self._begin(mode)
+
+    def _start_serial_bg(self, port, gen):
+        """后台：开串口 → 跟固件核对量程 → 把结果丢回主线程。"""
+        link, cfg, err = None, None, None
+        try:
+            link = imu_open_serial(port, self.baud.get())
+            cfg = self._ask_cfg(link)
+        except Exception as e:                          # noqa: BLE001
+            err = e
+        self._startq.put((gen, link, cfg, err))
+
+    def _poll_start(self):
+        """主线程取回后台连接结果，把剩下的活干完。"""
+        try:
+            gen, link, cfg, err = self._startq.get_nowait()
+        except queue.Empty:
+            return
+        if gen != self._start_gen:
+            # 等待期间用户点了停止：结果作废，句柄在这里关掉别泄漏
+            if link is not None:
+                try:
+                    link.close()
+                except Exception:                       # noqa: BLE001
+                    pass
+            return
+        self._starting = False
+        if err is not None or link is None:
+            if link is not None:
+                try:
+                    link.close()
+                except Exception:                       # noqa: BLE001
+                    pass
+            self.btn_start.configure(state="normal")
+            self.btn_stop.configure(state="disabled")
+            self.stat_run.set("—")
+            messagebox.showerror("无法开始采集", str(err), parent=self)
+            return
+        self.serial_link = link
+        if cfg is not None:
+            odr, afs, gfs = cfg
+            self.odr.set(odr)
+            if afs in IMU_ACCEL_LSB_MG:
+                self.accel_fs.set(afs)
+            if gfs in IMU_GYRO_LSB_MDPS:
+                self.gyro_fs.set(gfs)
+            self._refresh_scales()
+        self._begin("USB 串口")
+
+    def _begin(self, mode):
+        """数据源已就绪（串口句柄已开、量程已核对），在主线程里真正开跑。"""
+        self.collecting = True
         try:
             if mode == "Wi-Fi UDP":
                 self.source = ImuUdpSource(self.udp_port.get(), self._sink)
+                self.source.start()
             elif mode == "USB 串口":
-                port = self.serial_port.get().strip()
-                if not port:
-                    raise RuntimeError("请先选择串口（点「刷新」可重新枚举）")
-                if self.serial_link is None:
-                    self.serial_link = imu_open_serial(port, self.baud.get())
                 if self.serial_worker is None or not self.serial_worker.is_alive():
-                    # 先跟固件核对量程，再开始收数据
-                    self._sync_from_device(self.serial_link)
                     self.serial_worker = ImuSerialSource(self.serial_link,
                                                          self._sink)
                     self.serial_worker.start()
@@ -1083,10 +1171,11 @@ class ImuLivePanel(tk.Frame):
                 self.source = None
             else:
                 self.source = ImuDemoSource(self.odr.get(), self._sink)
-            if self.source is not None:
                 self.source.start()
         except Exception as e:                          # noqa: BLE001
             self.collecting = False
+            self.btn_start.configure(state="normal")
+            self.btn_stop.configure(state="disabled")
             messagebox.showerror("无法开始采集", str(e), parent=self)
             return
         # 点「开始采集」就同步落盘：自动在 imu_datas/ 里建一个带时间戳的
@@ -1097,36 +1186,50 @@ class ImuLivePanel(tk.Frame):
         self.btn_start.configure(state="disabled")
         self.btn_stop.configure(state="normal")
 
-    def _stop(self):
+    def _stop(self, sync=False):
         self.collecting = False
-        # 心跳要先停：下面会关掉串口句柄，线程再往里写就报错了
-        hb = self.hb
-        self.hb = None
-        if hb is not None:
-            hb.stop()
-            try:
-                hb.join(0.6)
-            except Exception:                           # noqa: BLE001
-                pass
-        src = self.source
-        self.source = None
-        if src is not None:
-            src.stop()
-            src.join(1.2)      # 等线程跑到 finally 关掉串口句柄
-        # 串口 worker 不挂在 source 上（它自己常驻），这里必须一并收掉：
-        # 否则停止后 COM 口还被本进程占着，「设备配置」页连不上、
-        # usbipd attach 也会失败。
-        w = self.serial_worker
-        self.serial_worker = None
-        if w is not None and w.is_alive():
-            w.stop()
-            w.join(1.2)
-        self.serial_link = None
+        self._starting = False
+        self._start_gen += 1      # 让还在路上的后台连接结果作废
+        hb, src = self.hb, self.source
+        w, link = self.serial_worker, self.serial_link
+        self.hb = self.source = None
+        self.serial_worker = self.serial_link = None
+        # 界面立刻回位：join 三个线程最多能等 3 秒，不能让按钮卡在那儿
+        self.btn_start.configure(state="normal")
+        self.btn_stop.configure(state="disabled")
         # 停止采集 = 停止保存，文件在这里收尾（close 会把缓冲刷进磁盘）
         if self.recording:
             self._close_csv()
-        self.btn_start.configure(state="normal")
-        self.btn_stop.configure(state="disabled")
+
+        def work():
+            # 心跳要先停：下面会关掉串口句柄，线程再往里写就报错了
+            if hb is not None:
+                hb.stop()
+                try:
+                    hb.join(0.6)
+                except Exception:                       # noqa: BLE001
+                    pass
+            if src is not None:
+                src.stop()
+                src.join(1.2)      # 等线程跑到 finally 关掉串口句柄
+            # 串口 worker 不挂在 source 上（它自己常驻），这里必须一并收掉：
+            # 否则停止后 COM 口还被本进程占着，「设备配置」页连不上、
+            # usbipd attach 也会失败。
+            if w is not None and w.is_alive():
+                w.stop()
+                w.join(1.2)
+            if link is not None and (w is None or not w.is_alive()):
+                try:
+                    link.close()
+                except Exception:                       # noqa: BLE001
+                    pass
+            self._closing = False
+
+        if sync:
+            work()
+            return
+        self._closing = True
+        threading.Thread(target=work, daemon=True).start()
 
     def _clear(self):
         with self.lock:
@@ -1195,16 +1298,7 @@ class ImuLivePanel(tk.Frame):
         except Exception:                               # noqa: BLE001
             pass
         try:
-            self._stop()
+            self._stop(sync=True)       # 关窗必须同步收干净，不能留后台线程抢串口
         except Exception:                               # noqa: BLE001
             pass
-        if self.serial_worker is not None:
-            self.serial_worker.stop()
-            self.serial_worker = None
-        if self.serial_link is not None:
-            try:
-                self.serial_link.close()
-            except Exception:                           # noqa: BLE001
-                pass
-            self.serial_link = None
         self._close_csv()

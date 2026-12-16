@@ -268,8 +268,41 @@ def main():
         assert 2 <= len(link.writes) <= 5, len(link.writes)
         return "%.1f s 内发了 %d 次 ping" % (0.7, len(link.writes))
 
+    def _heartbeat_no_deadlock():
+        """心跳不能和 link 自带的写锁死锁。
+
+        真串口（ImuRawSerial / imu_open_serial）的 write 内部就会拿 _wb_lock。
+        心跳要是自己再套一层同一把锁，threading.Lock 不可重入 → 第一次发送就
+        死锁，写锁被永久占住，主线程所有命令都发不出去（界面「一连接就卡死」）。
+        """
+        import threading
+
+        class _SelfLockingLink:
+            def __init__(self):
+                self.writes = []
+                self._wb_lock = threading.Lock()
+
+            def write(self, data):
+                with self._wb_lock:          # 和真串口一样：write 自己加锁
+                    self.writes.append(data)
+
+        link = _SelfLockingLink()
+        hb = ImuHeartbeat(link, interval=0.2)
+        hb.start()
+        time.sleep(0.7)
+        hb.stop()
+        hb.join(1.0)
+        assert not hb.is_alive(), "心跳线程死锁了（没退出）"
+        assert 2 <= len(link.writes) <= 5, len(link.writes)
+        # 主线程现在还能拿到写锁发命令
+        got = link._wb_lock.acquire(timeout=1.0)
+        assert got, "写锁被心跳线程占死，主线程发不出命令"
+        link._wb_lock.release()
+        return "心跳 %d 次，主线程仍能拿到写锁" % len(link.writes)
+
     check("频谱视图", _spectrum_view)
     check("上位机心跳", _heartbeat)
+    check("心跳不死锁", _heartbeat_no_deadlock)
 
     print()
     if FAILS:

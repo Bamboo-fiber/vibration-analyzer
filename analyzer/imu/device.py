@@ -57,14 +57,18 @@ IMU_PROJECT_DEFAULT = _default_project()
 
 
 
-def imu_usbipd_busid():
-    """找到 ESP32-S3（303a:1001 / USB JTAG）在 usbipd 里的 BUSID。"""
+def imu_usbipd_busid(timeout=5):
+    """找到 ESP32-S3（303a:1001 / USB JTAG）在 usbipd 里的 BUSID。
+
+    timeout 是硬上限：usbipd 没装、WSL 挂着或服务卡住时，subprocess 会一直等，
+    而这个函数是在 UI 线程里被调用的——等 15 秒界面就是「未响应」。
+    """
     if os.name != "nt":
         return None
     try:
         out = subprocess.run(["usbipd", "list"], capture_output=True,
                              text=True, encoding="utf-8", errors="replace",
-                             timeout=15, creationflags=_NO_CONSOLE).stdout
+                             timeout=timeout, creationflags=_NO_CONSOLE).stdout
     except Exception:                                   # noqa: BLE001
         return None
     for line in out.splitlines():
@@ -78,11 +82,13 @@ def imu_usbipd_busid():
 
 
 
-def imu_usbipd(state, busid, log=None):
+def imu_usbipd(state, busid, log=None, timeout=10):
     """把串口在 Windows ↔ WSL 之间搬。
 
     烧写走 WSL 里的 idf.py，必须有 /dev/ttyACM0；实时采集走 Windows 的 COMx，
     两边互斥。state 取 "attach"（→WSL）/ "detach"（→Windows）。
+
+    timeout 是硬上限：原来给的是 90 秒，usbipd 一卡住 UI 就冻死了。
     """
     if os.name != "nt" or not busid:
         return False
@@ -92,7 +98,7 @@ def imu_usbipd(state, busid, log=None):
     cmd += ["--busid", busid]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=90,
+                           encoding="utf-8", errors="replace", timeout=timeout,
                            creationflags=_NO_CONSOLE)
         if r.returncode != 0 and log:
             msg = ((r.stderr or r.stdout) or "").strip().splitlines()

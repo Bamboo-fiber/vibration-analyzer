@@ -114,7 +114,10 @@ class ImuRawSerial:
             dcb.EvtChar = b"\x00"
             k32.SetCommState(h, byref(dcb))
             # 立即返回已到达的数据，不等到读满
-            k32.SetCommTimeouts(h, byref(COMMTIMEOUTS(0xFFFFFFFF, 0, 0, 0, 0)))
+            # 写超时给 500 ms：原来写超时也是 0（= 永不超时），设备不收或
+            # 缓冲满时 os.write 会一直挂着，而写锁是在 os.write 外面拿的——
+            # 一挂住，心跳线程就把写锁永久占了，主线程所有命令都发不出去。
+            k32.SetCommTimeouts(h, byref(COMMTIMEOUTS(0xFFFFFFFF, 0, 0, 0, 500)))
             # 清掉打开前积压的旧数据和错误状态，避免开流瞬间解析到半截包
             k32.PurgeComm(h, 0x000C)             # PURGE_RXCLEAR | PURGE_TXCLEAR
         except Exception as e:                   # noqa: BLE001
@@ -171,10 +174,11 @@ class ImuRawSerial:
 def imu_open_serial(port, baud):
     try:
         import serial                                   # pyserial 优先
-        link = serial.Serial(port, int(baud), timeout=0.2)
+        link = serial.Serial(port, int(baud), timeout=0.2, write_timeout=0.5)
     except ImportError:
         return ImuRawSerial(port, baud)
     # 给 pyserial 也补一把写锁：心跳线程和主线程共用同一个句柄写命令。
+    # write_timeout 同样不能是 None——写阻塞时会把写锁一直占着。
     lock = threading.Lock()
     raw_write = link.write
 
@@ -202,8 +206,10 @@ class ImuHeartbeat(threading.Thread):
     ping 在固件里是**静默**的（不回显），所以它不会搅乱二进制数据流；旧固件
     不认识这条命令，会回一行 "Unknown command"，解析器会当文本跳过。
 
-    写串口和主线程发命令共用一把锁（挂在 link 上的 ``_wb_lock``），避免两条
-    命令的字节交叉。
+    写串口由 ``link.write`` 自己加锁（见 ImuRawSerial / imu_open_serial），这里
+    **绝不能再套一层**：threading.Lock 不可重入，同一把锁连拿两次会死锁——心跳
+    线程会永久占住写锁，之后主线程任何一条命令都发不出去，界面表现就是
+    「一连接设备就卡死」。
     """
 
     daemon = True
@@ -214,14 +220,21 @@ class ImuHeartbeat(threading.Thread):
         self.interval = float(interval)
         self._stop_evt = threading.Event()
         self.error = None
-        lock = getattr(link, "_wb_lock", None)
-        if lock is None:
+        if getattr(link, "_wb_lock", None) is None:
+            # link 自己不带写锁（比如测试里的假串口）：给它补一把，
+            # 保证心跳和主线程发的命令字节不会交叉成 "cpinng"。
             lock = threading.Lock()
+            raw = link.write
+
+            def locked(data, _raw=raw, _lock=lock):
+                with _lock:
+                    return _raw(data)
+
             try:
+                link.write = locked
                 link._wb_lock = lock
             except Exception:                           # noqa: BLE001
                 pass
-        self._lock = lock
 
     def stop(self):
         self._stop_evt.set()
@@ -231,8 +244,7 @@ class ImuHeartbeat(threading.Thread):
         return self._stop_evt.is_set()
 
     def _send(self):
-        with self._lock:
-            self.link.write(b"ping\r\n")
+        self.link.write(b"ping\r\n")
 
     def run(self):
         while not self.stopped:
