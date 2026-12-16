@@ -33,7 +33,72 @@ __all__ = ["ImuLivePanel"]
 CSV_HEADER = ["seq", "ts_us", "ax_raw", "ay_raw", "az_raw",
               "gx_raw", "gy_raw", "gz_raw",
               "ax_g", "ay_g", "az_g",
-              "gx_dps", "gy_dps", "gz_dps"]
+              "gx_dps", "gy_dps", "gz_dps",
+              "sensor"]      # 0 = 第一颗，1 = 第二颗；接在末尾，旧列号不变
+
+
+class _Ring:
+    """一颗传感器的环形缓冲。
+
+    用 numpy 数组而不是 deque：deque 每帧要 append 7 次，读取时
+    np.fromiter(islice(reversed(...))) 又是纯 Python 迭代，主线程每次要占着锁
+    跑十几毫秒，采集线程的 _sink 抢不到锁就被饿住（表现为帧率掉、丢帧）。
+    numpy 环形数组写是整块赋值、读是切片 memcpy，持锁时间降到微秒级。
+    """
+
+    def __init__(self, cap):
+        self.cap = cap
+        self.t = np.zeros(cap, dtype=np.float64)
+        self.v = np.zeros((cap, 6), dtype=np.float64)
+        self.head = 0          # 下一个写入位置
+        self.n = 0             # 已写入样本数（不封顶）
+
+    def reset(self):
+        self.head = 0
+        self.n = 0
+
+    def write(self, t, vals):
+        """把一批样本写进环形数组（调用方必须已持锁）。vals 形状 (m, 6)。"""
+        m = t.size
+        if not m:
+            return
+        cap = self.cap
+        if m >= cap:                       # 一批就顶满整个缓冲：只留最后 cap 个
+            t = t[-cap:]
+            vals = vals[-cap:]
+            m = cap
+        head = self.head
+        first = min(m, cap - head)
+        self.t[head:head + first] = t[:first]
+        self.v[head:head + first] = vals[:first]
+        rest = m - first
+        if rest:                           # 绕回开头
+            self.t[:rest] = t[first:]
+            self.v[:rest] = vals[first:]
+        self.head = (head + m) % cap
+        self.n += m
+
+    def read(self, take):
+        """取最近 take 个样本（按时间升序），返回 (t, vals)。调用方必须已持锁。"""
+        n = min(take, self.n, self.cap)
+        if n <= 0:
+            return np.empty(0), np.empty((0, 6))
+        head = self.head
+        if n <= head:
+            return self.t[head - n:head].copy(), self.v[head - n:head].copy()
+        r = n - head
+        t = np.concatenate((self.t[self.cap - r:], self.t[:head]))
+        v = np.concatenate((self.v[self.cap - r:], self.v[:head]))
+        return t, v
+
+    def rate(self, k=128):
+        """按最近 k 个时间戳现估采样率；界面上的 ODR 可能和 NVS 里的不同。"""
+        k = min(self.n, k)
+        if k < 2:
+            return 0.0
+        span = float(self.t[(self.head - 1) % self.cap]
+                     - self.t[(self.head - k) % self.cap])
+        return (k - 1) / span if span > 0 else 0.0
 
 
 def imu_data_dir():
@@ -97,19 +162,13 @@ class ImuLivePanel(tk.Frame):
         self.viewer = viewer
         self.on_exit = on_exit
         self.lock = threading.Lock()
-        # 环形缓冲用 numpy 数组而不是 deque：deque 每帧要 append 7 次，读取时
-        # np.fromiter(islice(reversed(...))) 又是纯 Python 迭代，时间窗 5 s ×
-        # 3332 Hz ≈ 2.1 万点 × 7 通道，主线程每次要占着锁跑十几毫秒，采集线程
-        # 的 _sink 抢不到锁就被饿住（表现为帧率掉、丢帧）。numpy 环形数组写是
-        # 整块赋值，读是切片 memcpy，持锁时间降到微秒级。
-        self._t = np.zeros(self.CAP, dtype=np.float64)
-        self._v = np.zeros((self.CAP, 6), dtype=np.float64)
-        self._head = 0             # 下一个写入位置
-        self._n = 0                # 已写入样本数（不封顶）
-        self._t0 = None
-        self._t_last = 0.0
-        self._last_seq = None
-        self.total = 0
+        # 两颗传感器各一个环形缓冲（第二颗没接时一直是空的，行为和单颗一样）。
+        self._rings = [_Ring(self.CAP), _Ring(self.CAP)]
+        self._t0 = [None, None]        # 每颗各自的时间零点
+        self._t_last = [0.0, 0.0]
+        self._last_seq = [None, None]
+        self.total = [0, 0]            # 每颗累计帧数
+        self._rev = 0                  # 每次写入 +1，重画靠它判断有没有新数据
         self.drops = 0
         self.bad_crc = 0
         self._last_rx = 0.0        # 最近一次收到数据的墙钟时间（看门狗用）
@@ -132,7 +191,7 @@ class ImuLivePanel(tk.Frame):
         self._bg_win = None         # 底图对应的 x 轴时间窗
         self._ylim = {}             # 各通道当前 y 轴档位
         self._low_since = {}        # 各通道数据开始持续低于当前档的时间
-        self._drawn_total = -1      # 上次真正重画时的总帧数
+        self._drawn_rev = -1        # 上次真正重画时的写入计数
         self._title_lbls = {}
         self._lbl_t = 0.0           # 上次刷新标题/读数文字的时间
         self._stat_t = 0.0          # 上次刷新状态栏文字的时间
@@ -262,11 +321,15 @@ class ImuLivePanel(tk.Frame):
                       top=0.90, bottom=0.085, hspace=0.62, wspace=0.24)
         self.axes = {}
         self.lines = {}
+        self.lines2 = {}          # 第二颗传感器：同色虚线
         for i, ch in enumerate(IMU_CH_KEYS):
             r, c = divmod(i, 2)
             ax = self.fig.add_subplot(gs[r, c])
             self.lines[ch], = ax.plot([], [], color=IMU_COLORS[ch],
                                       linewidth=1.3)
+            self.lines2[ch], = ax.plot([], [], color=IMU_COLORS[ch],
+                                       linewidth=1.0, linestyle="--",
+                                       alpha=0.8)
             kind = "a" if ch[0] == "a" else "g"
             init = self.Y_INIT[kind]
             ax.set_ylim(-init, init)
@@ -323,7 +386,7 @@ class ImuLivePanel(tk.Frame):
         if changed:
             self._bg = None                     # 尺寸变了，底图作废
             self._ax_cache.clear()
-            self._drawn_total = -1
+            self._drawn_rev = -1
         self.after_idle(self._place_titles)
         if not self.collecting and (changed or self._bg is None):
             self.after_idle(self._static_redraw)
@@ -401,40 +464,6 @@ class ImuLivePanel(tk.Frame):
         self._asc = IMU_ACCEL_LSB_MG.get(self.accel_fs.get(), 0.244) / 1000.0
         self._gsc = IMU_GYRO_LSB_MDPS.get(self.gyro_fs.get(), 70.0) / 1000.0
 
-    def _ring_write(self, t, vals):
-        """把一批样本写进环形数组（调用方必须已持锁）。vals 形状 (m, 6)。"""
-        m = t.size
-        if not m:
-            return
-        cap = self.CAP
-        if m >= cap:                       # 一批就顶满整个缓冲：只留最后 cap 个
-            t = t[-cap:]
-            vals = vals[-cap:]
-            m = cap
-        head = self._head
-        first = min(m, cap - head)
-        self._t[head:head + first] = t[:first]
-        self._v[head:head + first] = vals[:first]
-        rest = m - first
-        if rest:                           # 绕回开头
-            self._t[:rest] = t[first:]
-            self._v[:rest] = vals[first:]
-        self._head = (head + m) % cap
-        self._n += m
-
-    def _ring_read(self, take):
-        """取最近 take 个样本（按时间升序），返回 (t, vals)。调用方必须已持锁。"""
-        n = min(take, self._n, self.CAP)
-        if n <= 0:
-            return np.empty(0), np.empty((0, 6))
-        head = self._head
-        if n <= head:
-            return self._t[head - n:head].copy(), self._v[head - n:head].copy()
-        r = n - head
-        t = np.concatenate((self._t[self.CAP - r:], self._t[:head]))
-        v = np.concatenate((self._v[self.CAP - r:], self._v[:head]))
-        return t, v
-
     def _sink(self, frames, drops=0):
         if not self.collecting:
             return
@@ -443,53 +472,67 @@ class ImuLivePanel(tk.Frame):
         m = len(frames)
         if m:
             # 整批转 numpy：这一步在采集线程里做，不持锁，不会卡住主线程。
-            seq = np.fromiter((f[0] for f in frames), np.int64, m)
-            ts = np.fromiter((f[1] for f in frames), np.float64, m)
-            acc = np.fromiter((v for f in frames for v in f[2]),
-                              np.float64, m * 3).reshape(m, 3)
-            gyr = np.fromiter((v for f in frames for v in f[3]),
-                              np.float64, m * 3).reshape(m, 3)
-            t = ts / 1e6
-            if self._t0 is None:
-                self._t0 = t[0]
-            t = t - self._t0
-            # 设备重启时间戳归零：整批回退（批内再出现跳变极罕见，按批处理足够）
-            if t[0] < self._t_last - 0.5:
-                self._t0 = ts[0] / 1e6
-                t = ts / 1e6 - self._t0
-            self._t_last = float(t[-1])
-            vals = np.empty((m, 6), dtype=np.float64)
-            vals[:, 0:3] = acc * asc
-            vals[:, 3:6] = gyr * gsc
-            # 批量包没有序号，seq 是主机自己连着编的，靠它数不出丢帧；
-            # 解析器按包头时间戳的断档算好丢帧数单独传进来。
+            # 帧元组第 6 个元素是传感器编号（UDP / 旧固件没有，按 0 算）。
+            sid = np.fromiter((f[5] if len(f) > 5 else 0 for f in frames),
+                              np.int64, m)
+            seq_all = np.fromiter((f[0] for f in frames), np.int64, m)
+            ts_all = np.fromiter((f[1] for f in frames), np.float64, m)
             if drops:
                 self.drops += int(drops)
-            # 旧 32 字节帧自带序号，seq 跳变才是真的丢帧（批量包这里恒为 0）。
-            if m > 1:
-                d = (np.diff(seq) - 1) & 0xFFFF
-                self.drops += int(np.count_nonzero((d > 0) & (d < 2000)))
-            if self._last_seq is not None:
-                d = int((seq[0] - self._last_seq - 1) & 0xFFFF)
-                if 0 < d < 2000:
-                    self.drops += d
-            self._last_seq = int(seq[-1])
-            if self.recording:
-                # 写盘只跟 _csv_lock 抢，不碰数据锁；主线程关文件时也拿这把锁，
-                # 所以不会写到一半被关掉。整批一次 writerows 比逐行快得多。
-                rows = [[f[0], f[1], a[0], a[1], a[2], g[0], g[1], g[2],
-                         round(a[0] * asc, 5), round(a[1] * asc, 5),
-                         round(a[2] * asc, 5), round(g[0] * gsc, 4),
-                         round(g[1] * gsc, 4), round(g[2] * gsc, 4)]
-                        for f in frames for a, g in ((f[2], f[3]),)]
+            rows = []
+            for s in (0, 1):
+                sel = np.nonzero(sid == s)[0]
+                if not sel.size:
+                    continue
+                sub = [frames[i] for i in sel]
+                k = sel.size
+                seq = seq_all[sel]
+                ts = ts_all[sel]
+                acc = np.fromiter((v for f in sub for v in f[2]),
+                                  np.float64, k * 3).reshape(k, 3)
+                gyr = np.fromiter((v for f in sub for v in f[3]),
+                                  np.float64, k * 3).reshape(k, 3)
+                t = ts / 1e6
+                if self._t0[s] is None:
+                    self._t0[s] = t[0]
+                t = t - self._t0[s]
+                # 设备重启时间戳归零：整批回退（批内再出现跳变极罕见，按批处理足够）
+                if t[0] < self._t_last[s] - 0.5:
+                    self._t0[s] = ts[0] / 1e6
+                    t = ts / 1e6 - self._t0[s]
+                self._t_last[s] = float(t[-1])
+                vals = np.empty((k, 6), dtype=np.float64)
+                vals[:, 0:3] = acc * asc
+                vals[:, 3:6] = gyr * gsc
+                # 批量包没有序号，seq 是主机自己连着编的，靠它数不出丢帧；
+                # 解析器按包头时间戳的断档算好丢帧数单独传进来（上面已累加）。
+                # 旧 32 字节帧自带序号，seq 跳变才是真的丢帧（批量包这里恒为 0）。
+                if k > 1:
+                    d = (np.diff(seq) - 1) & 0xFFFF
+                    self.drops += int(np.count_nonzero((d > 0) & (d < 2000)))
+                if self._last_seq[s] is not None:
+                    d = int((seq[0] - self._last_seq[s] - 1) & 0xFFFF)
+                    if 0 < d < 2000:
+                        self.drops += d
+                self._last_seq[s] = int(seq[-1])
+                if self.recording:
+                    # 写盘只跟 _csv_lock 抢，不碰数据锁；主线程关文件时也拿这把锁，
+                    # 所以不会写到一半被关掉。整批一次 writerows 比逐行快得多。
+                    rows.extend([[f[0], f[1], a[0], a[1], a[2], g[0], g[1], g[2],
+                                  round(a[0] * asc, 5), round(a[1] * asc, 5),
+                                  round(a[2] * asc, 5), round(g[0] * gsc, 4),
+                                  round(g[1] * gsc, 4), round(g[2] * gsc, 4), s]
+                                 for f in sub for a, g in ((f[2], f[3]),)])
+                with self.lock:
+                    self._rings[s].write(t, vals)
+                    self.total[s] += k
+                    self._rev += 1
+                    self._last_rx = time.time()
+            if self.recording and rows:
                 with self._csv_lock:
                     if self._csv_w is not None:
                         self._csv_w.writerows(rows)
                         self._csv_rows += len(rows)
-            with self.lock:
-                self._ring_write(t, vals)
-                self.total += m
-                self._last_rx = time.time()
         elif drops:
             with self.lock:
                 self.drops += int(drops)
@@ -568,8 +611,11 @@ class ImuLivePanel(tk.Frame):
         rend = self.canvas.get_renderer()
         ax = self.axes[ch]
         ln = self.lines[ch]
+        ln2 = self.lines2[ch]
         keep = ln.get_data()
+        keep2 = ln2.get_data()
         ln.set_data([], [])            # 底图里不能带曲线，否则会留残影
+        ln2.set_data([], [])
         bb = self._axes_region(ch, rend)
         gc = rend.new_gc()
         gc.set_linewidth(0)
@@ -580,6 +626,7 @@ class ImuLivePanel(tk.Frame):
         ax.draw(rend)
         reg = self.canvas.copy_from_bbox(bb)
         ln.set_data(*keep)
+        ln2.set_data(*keep2)
         return reg
 
     def _pick_bound(self, ch, lo, hi, now):
@@ -638,52 +685,65 @@ class ImuLivePanel(tk.Frame):
         except (ValueError, tk.TclError):
             win = 5.0
         with self.lock:
-            if not self._n:
+            if not (self._rings[0].n or self._rings[1].n):
                 return
             if (self._bg is not None and self._bg_win == win
-                    and self.total == self._drawn_total):
+                    and self._rev == self._drawn_rev):
                 return                       # 没有新数据，别空转重画
-            # 只取时间窗附近的数据（留 25% 余量）；不要把 6 万个历史点
-            # 每帧都转成 ndarray。采样率从最近 128 个时间戳现估，不依赖
-            # 界面上的 ODR（NVS 里的实际 ODR 可能和 sdkconfig 不同）。
-            k = min(self._n, 128)
-            rate = 0.0
-            if k >= 2:
-                span = float(self._t[(self._head - 1) % self.CAP]
-                             - self._t[(self._head - k) % self.CAP])
-                if span > 0:
-                    rate = (k - 1) / span
+            # 采样率从最近 128 个时间戳现估，不依赖界面上的 ODR（NVS 里的实际
+            # ODR 可能和 sdkconfig 不同）。只取时间窗附近的数据（留 25% 余量），
+            # 不要把 6 万个历史点每帧都转成 ndarray。
+            rate = self._rings[0].rate() or self._rings[1].rate()
             if rate <= 0:
                 rate = max(self.rate_est, float(self.odr.get()), 100.0)
-            take = min(self._n, int(win * rate * 1.25) + 128)
-            t, vals = self._ring_read(take)          # 持锁只做这一次数组拷贝
-            last = {ch: float(vals[-1][i]) for i, ch in enumerate(IMU_CH_KEYS)}
+            take = min(self.CAP, int(win * rate * 1.25) + 128)
+            segs = []
+            for ring in self._rings:                 # 持锁只做这两次数组拷贝
+                t, vals = ring.read(take)
+                if t.size:
+                    mask = t >= (t[-1] - win)
+                    segs.append((t[mask] - t[-1], vals[mask]))
+                else:
+                    segs.append((t, vals))
         self.rate_est = rate if rate > 0 else self.rate_est
-        data = {ch: vals[:, i] for i, ch in enumerate(IMU_CH_KEYS)}
-        mask = t >= (t[-1] - win)
-        tt = t[mask] - t[-1]                 # 固定横轴 [-win, 0]，不随包变
-        pairs = {}
+        pairs = {}        # 第一颗
+        pairs2 = {}       # 第二颗
         titles = {}
+        last = {}
         changed_chs = []
         now = time.time()
-        for ch in IMU_CH_KEYS:
-            y = data[ch][mask]
-            if y.size:
-                lo, hi = float(np.min(y)), float(np.max(y))
-                mu = float(np.mean(y))
-                unit = "g" if ch[0] == "a" else "°/s"
-                fmt = "%.3f" if ch[0] == "a" else "%.1f"
-                titles[ch] = ("%s    min=%s  max=%s  均值=%s  （%s）"
-                              % (IMU_TITLES[ch], fmt % lo, fmt % hi,
-                                 fmt % mu, unit))
+        for i, ch in enumerate(IMU_CH_KEYS):
+            unit = "g" if ch[0] == "a" else "°/s"
+            fmt = "%.3f" if ch[0] == "a" else "%.1f"
+            ys = [seg[1][:, i] if seg[1].size else np.empty(0) for seg in segs]
+            stats = []
+            for y in ys:
+                if y.size:
+                    stats.append((float(np.min(y)), float(np.max(y)),
+                                  float(np.mean(y))))
+                else:
+                    stats.append(None)
+            # y 轴档位看两颗的并集：任何一颗超档都要抬档，否则另一颗会被削顶
+            have = [s for s in stats if s is not None]
+            if have:
+                lo = min(s[0] for s in have)
+                hi = max(s[1] for s in have)
                 bound, changed = self._pick_bound(ch, lo, hi, now)
                 if changed:
                     changed_chs.append(ch)
                     self.axes[ch].set_ylim(-bound, bound)
-                pairs[ch] = self._envelope(tt, y, self.PLOT_BUCKETS)
-            else:
-                titles[ch] = IMU_TITLES[ch]
-                pairs[ch] = (tt, y)
+            title = IMU_TITLES[ch]
+            if stats[0] is not None:
+                lo, hi, mu = stats[0]
+                title = ("%s    min=%s  max=%s  均值=%s  （%s）"
+                         % (IMU_TITLES[ch], fmt % lo, fmt % hi, fmt % mu, unit))
+            if stats[1] is not None:
+                lo, hi, _mu = stats[1]
+                title += "  |  IMU2 min=%s max=%s" % (fmt % lo, fmt % hi)
+            titles[ch] = title
+            last[ch] = float(ys[0][-1]) if ys[0].size else None
+            pairs[ch] = self._envelope(segs[0][0], ys[0], self.PLOT_BUCKETS)
+            pairs2[ch] = self._envelope(segs[1][0], ys[1], self.PLOT_BUCKETS)
         need_full = (self._bg is None or self._bg_win != win)
         if self._bg_win != win:
             for ch in IMU_CH_KEYS:
@@ -694,6 +754,7 @@ class ImuLivePanel(tk.Frame):
             # 否则旧曲线会被烧进底图，之后每帧都在旧波形上叠新波形（残影）。
             for ch in IMU_CH_KEYS:
                 self.lines[ch].set_data([], [])
+                self.lines2[ch].set_data([], [])
             self.canvas.draw()
             self._bg = self.canvas.copy_from_bbox(self.fig.bbox)
             self._full_rebuilds += 1
@@ -718,6 +779,9 @@ class ImuLivePanel(tk.Frame):
             xx, yy = pairs[ch]
             self.lines[ch].set_data(xx, yy)
             self.axes[ch].draw_artist(self.lines[ch])
+            xx, yy = pairs2[ch]
+            self.lines2[ch].set_data(xx, yy)
+            self.axes[ch].draw_artist(self.lines2[ch])
         self.canvas.blit(self.fig.bbox)
         # 文字（标题 / 读数）按固定间隔刷新：每帧改 12 个 Tk Label 会额外花
         # 7 ms 左右，而且人眼也不需要 20 fps 的 min/max 数字。
@@ -727,16 +791,17 @@ class ImuLivePanel(tk.Frame):
                 self._title_lbls[ch].config(text=titles[ch])
             for ch in IMU_CH_KEYS:
                 unit = "g" if ch[0] == "a" else "°/s"
-                self.readout[ch].set("%+.3f %s" % (last[ch], unit))
-        self._drawn_total = self.total
+                if last[ch] is not None:
+                    self.readout[ch].set("%+.3f %s" % (last[ch], unit))
+        self._drawn_rev = self._rev
         self._draw_ms = (time.perf_counter() - t_start) * 1000.0
 
     def _update_stats(self):
         now = time.time()
         dt = now - self._last_rate_t
         if dt >= 1.0:
-            self.rate_hz = (self.total - self._last_rate_n) / dt
-            self._last_rate_t, self._last_rate_n = now, self.total
+            self.rate_hz = (self.total[0] - self._last_rate_n) / dt
+            self._last_rate_t, self._last_rate_n = now, self.total[0]
         if now - self._stat_t < self.STAT_MS / 1000.0:
             return
         self._stat_t = now
@@ -752,7 +817,11 @@ class ImuLivePanel(tk.Frame):
         else:
             self.stat_run.set("帧率 %.1f Hz（设定 ODR %d Hz）"
                               % (self.rate_hz, self.odr.get()))
-        self.stat_pkt.set("累计 %d 帧 · 丢帧 %d" % (self.total, self.drops))
+        if self.total[1]:
+            self.stat_pkt.set("IMU1 %d 帧 · IMU2 %d 帧 · 丢帧 %d"
+                              % (self.total[0], self.total[1], self.drops))
+        else:
+            self.stat_pkt.set("累计 %d 帧 · 丢帧 %d" % (self.total[0], self.drops))
         if self.recording and self._csv_path:
             saved = " · 存 %s（%d 行）" % (os.path.basename(self._csv_path),
                                           self._csv_rows)
@@ -860,12 +929,13 @@ class ImuLivePanel(tk.Frame):
 
     def _clear(self):
         with self.lock:
-            self._head = 0
-            self._n = 0
-            self._t0 = None
-            self._t_last = 0.0
-            self._last_seq = None
-            self.total = 0
+            for ring in self._rings:
+                ring.reset()
+            self._t0 = [None, None]
+            self._t_last = [0.0, 0.0]
+            self._last_seq = [None, None]
+            self.total = [0, 0]
+            self._rev += 1              # 强制下一次重画
             self.drops = 0
             self.bad_crc = 0
             self._last_rx = 0.0
@@ -875,6 +945,7 @@ class ImuLivePanel(tk.Frame):
             win = 5.0
         for k in IMU_CH_KEYS:
             self.lines[k].set_data([], [])
+            self.lines2[k].set_data([], [])
             self.readout[k].set("--")
             self._title_lbls[k].config(text=IMU_TITLES[k])
             init = self.Y_INIT["a" if k[0] == "a" else "g"]
@@ -886,7 +957,7 @@ class ImuLivePanel(tk.Frame):
         self._ax_cache.clear()
         self._bg = None
         self._bg_win = win
-        self._drawn_total = -1
+        self._drawn_rev = -1
         self._static_redraw()
 
     def _open_csv(self, path):

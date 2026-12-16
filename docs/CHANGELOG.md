@@ -31,6 +31,55 @@ and is not renumbered:
 
 ## Entries
 
+### Unreleased — dual IMU + OLED status display
+
+Firmware `FW_VERSION` 2.3.4 → **2.4.0**; the host parser and live panel follow. `APP_VERSION` is
+unchanged at 2.5.1 — bump it when the release is cut.
+
+**Firmware (`firmware/esp32/`)**
+
+- **Two LSM6DSO sensors at once.** The second one sits on its own SPI bus (`SPI3_HOST`, GPIO
+  39/40/41/42, CS 42) so the two reads never contend for a bus; the first stays on `SPI2_HOST`
+  (GPIO 12/11/13/10). `lsm6ds.c` needed no structural change — one handle already carries its own
+  state, and `spi_bus_initialize` already tolerates `ESP_ERR_INVALID_STATE`.
+- `data_pipeline` went from a singleton to two contexts: separate FIFO batches, separate
+  continuous timestamps, per-sensor statistics and self-recovery, and `RB_USB_SIZE` doubled to
+  256 KB (two streams halve the buffer time). `apply_config` / `cfg set` still write one shared
+  ODR and full-scale pair to both sensors.
+- **Sensors are told apart by the packet, not by a new header field.** The 16-byte USB header was
+  already full, so IMU1 keeps `A5 5A` and IMU2 uses `A6 6A`; the 32-byte Wi-Fi / Flash frame puts
+  the sensor index in its previously unused `reserved` field. Old firmware and old recordings keep
+  decoding as sensor 0.
+- **New `oled` component**: SSD1306/SSD1315 over `I2C_NUM_0` (SDA 8 / SCL 9, `0x3C`, 400 kHz),
+  1024-byte framebuffer, hand-rolled 5×7 ASCII font, `BOOT` / `IDLE` / `REC` plus `T1` / `T2`.
+  A Chinese glyph table is left as a hook. The refresh task runs on Core 0 at priority **1**, below
+  `usb_stream` (5) and `cmd_console` (3), and repaints only on state change.
+- **Temperature is read in the acquisition task, not the display task.** The display task lives on
+  Core 0 and must never touch SPI: a single sensor at 3332 Hz already had no headroom. The
+  acquisition loop polls `OUT_TEMP_L/H` at 1 Hz into a `volatile float` that the display task only
+  reads.
+- `status` now prints per-sensor statistics, `WHO_AM_I` for both, and the temperature readings.
+
+**Host (`analyzer/`)**
+
+- `imu_parse_stream` splits the stream by magic and keeps an independent sequence counter and
+  drop accounting per sensor; the frame tuple gained a sixth element (sensor index). `imu_parse_frame`
+  now returns the `reserved` field as that index, so Wi-Fi UDP and Flash replays distinguish the two
+  sensors too. Drop counting stays per sensor and the returned `drops` is still an `int`, so
+  `tests/shake_test.py` is unaffected.
+- The live panel keeps one ring buffer per sensor and draws IMU2 as a dashed line in the same
+  colour; axis ranges use the union of both sensors so neither is clipped, titles show both sets of
+  min/max, and the status bar reports `IMU1 n 帧 · IMU2 n 帧`. With one sensor attached nothing
+  changes.
+- **Captured CSV is now 15 columns** — `sensor` is appended last, so existing column indices stay
+  valid. Both sensors share one file.
+
+Verified: firmware builds clean with no warnings (app image 0xd1110 bytes, 58 % of the app
+partition free); `tests/smoke.py` passes (11 tabs, 9 figures, 21 axes, 45 curves) including three new
+dual-stream parser cases; a scripted end-to-end run through the live panel produced 1000 + 1000
+frames with correct per-sensor raw values, continuous sequence numbers and 15-column CSV rows.
+Not flashed and not run against hardware — no board was connected.
+
 ### 2.5.1 — 2026-12-15
 
 Windows-native toolchain, capture auto-save and repository housekeeping.

@@ -8,19 +8,21 @@
 #include "esp_event.h"
 #include "esp_netif.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "lsm6ds.h"
 #include "data_pipeline.h"
 #include "usb_stream.h"
 #include "wifi_udp.h"
 #include "flash_logger.h"
+#include "oled.h"
 
 static const char *TAG = "main";
 
 /* Firmware identity. Bump FW_VERSION whenever the firmware changes; the build
  * timestamp comes from the compiler so every rebuild is distinguishable. The
  * host reads this over serial to confirm which firmware is actually flashed. */
-#define FW_VERSION  "2.3.4"
+#define FW_VERSION  "2.4.0"
 #define FW_BUILD    __DATE__ " " __TIME__
 
 static void fw_print(void)
@@ -490,12 +492,48 @@ static void print_help(void)
            "  ls                     List stored files\n"
            "  rm <filename>          Remove stored file\n"
            "  dump <filename>        Dump binary file to stdout\n"
-           "  status                 Show pipeline statistics\n"
+           "  status                 Show pipeline statistics (one block per sensor)\n"
            "  ver                    Show firmware version and build time\n"
            "  help                   Show this help\n"
            "\n"
            "cfg changes take effect immediately and are stored in NVS,\n"
            "so no rebuild and no reflash is needed.\n\n");
+}
+
+static void print_sensor_status(int i)
+{
+    data_pipeline_stats_t st;
+    data_pipeline_get_stats(i, &st);
+    if (!st.present) {
+        printf("IMU%d not present\n", i);
+        return;
+    }
+    printf("IMU%d Samples=%lu | USB=%s(drop=%lu) | WiFi=%s(conn=%d,drop=%lu) | Rec=%s(drop=%lu) | FIFO_OVR=%lu lvl_max=%d\n",
+           i,
+           (unsigned long)st.total_samples,
+           st.usb_stream_enabled ? "ON" : "OFF", (unsigned long)st.usb_drops,
+           st.wifi_stream_enabled ? "ON" : "OFF", wifi_udp_is_connected(), (unsigned long)st.wifi_drops,
+           st.storage_enabled ? "ON" : "OFF", (unsigned long)st.storage_drops,
+           (unsigned long)st.fifo_overruns, st.fifo_level_max);
+    printf("IMU%d FIFO words=%lu | tag_GYRO=%lu tag_XL=%lu tag_other=%lu\n",
+           i,
+           (unsigned long)st.fifo_words_read,
+           (unsigned long)st.fifo_tag_gyro,
+           (unsigned long)st.fifo_tag_xl,
+           (unsigned long)st.fifo_tag_other);
+    printf("IMU%d RECOVERY stuck=%lu invalid_tag=%lu sensor_resets=%lu | WHO_AM_I=0x%02X\n",
+           i,
+           (unsigned long)st.fifo_stuck_events,
+           (unsigned long)st.fifo_invalid_tags,
+           (unsigned long)st.sensor_resets,
+           (unsigned)st.who_am_i);
+    /* 定点打印温度：不依赖 newlib 的浮点 printf */
+    if (st.temp_valid) {
+        int t10 = (int)(st.temp_c * 10.0f + ((st.temp_c >= 0.0f) ? 0.5f : -0.5f));
+        printf("IMU%d TEMP=%d.%d C\n", i, t10 / 10, abs(t10 % 10));
+    } else {
+        printf("IMU%d TEMP=--.-\n", i);
+    }
 }
 
 static void handle_command(char *line)
@@ -539,24 +577,11 @@ static void handle_command(char *line)
     } else if (strncmp(line, "dump ", 5) == 0) {
         flash_logger_dump_file(&line[5]);
     } else if (strcmp(line, "status") == 0) {
-        data_pipeline_stats_t st;
-        data_pipeline_get_stats(&st);
-        printf("Samples=%lu | USB=%s(drop=%lu) | WiFi=%s(conn=%d,drop=%lu) | Rec=%s(drop=%lu) | FIFO_OVR=%lu lvl_max=%d\n",
-               (unsigned long)st.total_samples,
-               st.usb_stream_enabled ? "ON" : "OFF", (unsigned long)st.usb_drops,
-               st.wifi_stream_enabled ? "ON" : "OFF", wifi_udp_is_connected(), (unsigned long)st.wifi_drops,
-               st.storage_enabled ? "ON" : "OFF", (unsigned long)st.storage_drops,
-               (unsigned long)st.fifo_overruns, st.fifo_level_max);
-        printf("FIFO words=%lu | tag_GYRO=%lu tag_XL=%lu tag_other=%lu\n",
-               (unsigned long)st.fifo_words_read,
-               (unsigned long)st.fifo_tag_gyro,
-               (unsigned long)st.fifo_tag_xl,
-               (unsigned long)st.fifo_tag_other);
-        printf("RECOVERY stuck=%lu invalid_tag=%lu sensor_resets=%lu | WHO_AM_I=0x%02X\n",
-               (unsigned long)st.fifo_stuck_events,
-               (unsigned long)st.fifo_invalid_tags,
-               (unsigned long)st.sensor_resets,
-               (unsigned)st.who_am_i);
+        int n = data_pipeline_sensor_count();
+        printf("SENSORS=%d\n", n);
+        for (int i = 0; i < n; i++) {
+            print_sensor_status(i);
+        }
     } else if (strcmp(line, "ver") == 0) {
         fw_print();
     } else if (strcmp(line, "help") == 0) {
@@ -579,6 +604,51 @@ static void cmd_console_task(void *arg)
     }
 }
 
+/* 屏幕只当状态指示器：BOOT → IDLE / REC，外加两颗传感器的温度。
+ * 跑在 Core 0、优先级 1（低于 usb_stream 的 5 和 cmd_console 的 3），且一行
+ * SPI 都不碰——温度由采集任务读好发布，这里只读 volatile 值；"是否在采集"
+ * 用 data_pipeline_is_streaming()，同样不占总线。状态变化才重画，温度 1 Hz。 */
+static void oled_task(void *arg)
+{
+    (void)arg;
+    bool last_rec = false;
+    bool status_drawn = false;
+    int64_t last_temp_us = 0;
+
+    oled_show_boot(FW_VERSION);
+    oled_flush();
+    vTaskDelay(pdMS_TO_TICKS(1500));
+
+    while (1) {
+        bool rec = data_pipeline_is_streaming();
+        bool dirty = false;
+
+        if (!status_drawn || rec != last_rec) {
+            oled_show_status(rec);
+            last_rec = rec;
+            status_drawn = true;
+            dirty = true;
+        }
+
+        int64_t now = esp_timer_get_time();
+        if (now - last_temp_us >= 1000000) {
+            last_temp_us = now;
+            int n = data_pipeline_sensor_count();
+            for (int i = 0; i < 2; i++) {
+                float t = 0.0f;
+                bool ok = (i < n) && data_pipeline_get_temp(i, &t);
+                oled_show_temp(i, t, ok);
+            }
+            dirty = true;
+        }
+
+        if (dirty) {
+            oled_flush();     /* 8 次 I2C 事务，400 kHz 下约 25 ms */
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+}
+
 void app_main(void)
 {
     ESP_LOGI(TAG, "Starting ESP32-S3 6-Axis IMU DAQ");
@@ -597,7 +667,10 @@ void app_main(void)
     /* Stored config wins over the build-time defaults. */
     cfg_load_nvs();
 
-    /* 2. LSM6DS SPI IMU init */
+    /* 2. LSM6DS SPI IMU init —— 第一颗在 SPI2，第二颗（可选）独占另一条总线 */
+    lsm6ds_handle_t imus[DATA_PIPELINE_MAX_SENSORS] = { NULL, NULL };
+    int n_imus = 0;
+
     lsm6ds_config_t imu_cfg = {
         .spi_host     = SPI2_HOST,
         .mosi_gpio    = CONFIG_IMU_SPI_MOSI_GPIO,
@@ -612,12 +685,39 @@ void app_main(void)
         .gyro_fs_dps  = s_cfg_gfs,
     };
 
-    lsm6ds_handle_t imu = NULL;
-    ESP_ERROR_CHECK(lsm6ds_init(&imu_cfg, &imu));
+    ESP_ERROR_CHECK(lsm6ds_init(&imu_cfg, &imus[0]));
+    n_imus = 1;
+
+#ifdef CONFIG_IMU2_ENABLE
+    {
+        lsm6ds_config_t cfg2 = imu_cfg;
+        cfg2.spi_host  = (CONFIG_IMU2_SPI_HOST == 3) ? SPI3_HOST : SPI2_HOST;
+        cfg2.mosi_gpio = CONFIG_IMU2_SPI_MOSI_GPIO;
+        cfg2.miso_gpio = CONFIG_IMU2_SPI_MISO_GPIO;
+        cfg2.sclk_gpio = CONFIG_IMU2_SPI_SCLK_GPIO;
+        cfg2.cs_gpio   = CONFIG_IMU2_SPI_CS_GPIO;
+        cfg2.int1_gpio = CONFIG_IMU2_INT1_GPIO;
+
+        esp_err_t ret2 = lsm6ds_init(&cfg2, &imus[1]);
+        if (ret2 == ESP_OK) {
+            n_imus = 2;
+            ESP_LOGI(TAG, "second IMU on SPI%d (SCLK=%d MOSI=%d MISO=%d CS=%d)",
+                     CONFIG_IMU2_SPI_HOST, CONFIG_IMU2_SPI_SCLK_GPIO,
+                     CONFIG_IMU2_SPI_MOSI_GPIO, CONFIG_IMU2_SPI_MISO_GPIO,
+                     CONFIG_IMU2_SPI_CS_GPIO);
+        } else {
+            /* 第二颗没接好不算致命：固件照常带第一颗跑，status 会显示 SENSORS=1，
+             * 屏幕上第二行温度是 --.-。接好线重新上电即可，不需要改配置。 */
+            ESP_LOGW(TAG, "second IMU not available (%s) — running with one sensor",
+                     esp_err_to_name(ret2));
+            imus[1] = NULL;
+        }
+    }
+#endif
 
     /* 3. Data pipeline (Core 1) */
     bool use_drdy = (CONFIG_IMU_INT1_GPIO >= 0);
-    ESP_ERROR_CHECK(data_pipeline_init(imu, s_cfg_odr, use_drdy));
+    ESP_ERROR_CHECK(data_pipeline_init(imus, n_imus, s_cfg_odr, use_drdy));
     ESP_ERROR_CHECK(data_pipeline_start());
 
     /* 4. Local Flash LittleFS storage (Core 0) */
@@ -640,4 +740,12 @@ void app_main(void)
 
     /* 7. Console command task (Core 0) */
     xTaskCreatePinnedToCore(cmd_console_task, "cmd_console", 4096, NULL, 3, NULL, 0);
+
+    /* 8. OLED status display (Core 0, priority 1 — below every transport task).
+     * 没有屏就跳过，不影响采集。 */
+    if (oled_init() == ESP_OK) {
+        xTaskCreatePinnedToCore(oled_task, "oled", 3072, NULL, 1, NULL, 0);
+    } else {
+        ESP_LOGW(TAG, "no OLED found — status display disabled");
+    }
 }

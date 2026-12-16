@@ -18,6 +18,7 @@ static const char *TAG = "lsm6ds";
 #define REG_CTRL2_G         0x11
 #define REG_CTRL3_C         0x12
 #define REG_OUTX_L_G        0x22  /* 6 bytes gyro (0x22..0x27) + 6 bytes accel (0x28..0x2D) */
+#define REG_OUT_TEMP_L      0x20  /* 2 bytes, little-endian, IF_INC auto-increments */
 #define REG_FIFO_STATUS1    0x3A  /* DIFF_FIFO[7:0] */
 #define REG_FIFO_STATUS2    0x3B  /* DIFF_FIFO[9:8] in bits [1:0] */
 #define REG_FIFO_DATA_TAG   0x78  /* tag + 6 data bytes; address wraps to the next word */
@@ -303,6 +304,23 @@ esp_err_t lsm6ds_read_who_am_i(lsm6ds_handle_t handle, uint8_t *who_am_i)
 {
     ESP_RETURN_ON_FALSE(handle && who_am_i, ESP_ERR_INVALID_ARG, TAG, "invalid args");
     return lsm6ds_read_regs(handle, REG_WHO_AM_I, who_am_i, 1);
+}
+
+esp_err_t lsm6ds_read_temp_c(lsm6ds_handle_t handle, float *out_c)
+{
+    ESP_RETURN_ON_FALSE(handle && out_c, ESP_ERR_INVALID_ARG, TAG, "invalid args");
+
+    uint8_t raw[2];
+    esp_err_t ret = lsm6ds_read_regs(handle, REG_OUT_TEMP_L, raw, sizeof(raw));
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    int16_t v = (int16_t)((raw[1] << 8) | raw[0]);
+    /* LSM6DS3 是 16 LSB/°C，DSO / DSV 是 256 LSB/°C；25 °C 对应 0。 */
+    float lsb_per_c = (handle->model == LSM6DS_MODEL_DS3) ? 16.0f : 256.0f;
+    *out_c = 25.0f + (float)v / lsb_per_c;
+    return ESP_OK;
 }
 
 esp_err_t lsm6ds_read_raw_6axis(lsm6ds_handle_t handle, lsm6ds_raw_data_t *out)

@@ -114,6 +114,62 @@ def main():
                np.concatenate([np.full(62, 2100.0), [2101.0, 3500.0]]))
     check("识别出台阶", lambda: bool(sg["ok"]) and "ok")
 
+    print("[3b] 双 IMU 流解析")
+    import struct
+    from analyzer.imu.protocol import (imu_parse_stream, IMU_USB_MAGIC,
+                                       IMU_USB_MAGIC2)
+
+    def _pkt(magic, count, t0, period, seed):
+        b = bytearray(magic) + struct.pack("<HQI", count, t0, period)
+        for i in range(count):
+            b += struct.pack("<6h", seed + i, 0, 0, 10 + i, 0, 0)
+        return bytes(b)
+
+    def _dual_stream():
+        """两颗交替发包 + 一个被切断的包，验证分流、独立序号和尾部保留。"""
+        buf = bytearray()
+        buf += _pkt(IMU_USB_MAGIC, 5, 1000000, 2403, 100)
+        buf += _pkt(IMU_USB_MAGIC2, 4, 1000000, 2403, 900)
+        buf += _pkt(IMU_USB_MAGIC, 5, 1000000 + 5 * 2403, 2403, 200)
+        buf += _pkt(IMU_USB_MAGIC2, 4, 1000000 + 4 * 2403, 2403, 950)
+        buf += _pkt(IMU_USB_MAGIC2, 4, 1000000 + 8 * 2403, 2403, 990)[:20]
+        state = {}
+        frames, rest, seq, drops = imu_parse_stream(buf, 0, state)
+        s0 = [f for f in frames if f[5] == 0]
+        s1 = [f for f in frames if f[5] == 1]
+        assert len(s0) == 10 and len(s1) == 8, (len(s0), len(s1))
+        assert [f[0] for f in s0] == list(range(10))        # 各自连续编号
+        assert [f[0] for f in s1] == list(range(8))
+        assert drops == 0 and len(rest) == 20               # 半个包留在尾部
+        # 补全后接着解：第二颗序号必须从 8 接着走，不能重编
+        rest = bytearray(rest) + _pkt(IMU_USB_MAGIC2, 4,
+                                      1000000 + 8 * 2403, 2403, 990)[20:]
+        f2, rest2, seq, d2 = imu_parse_stream(rest, seq, state)
+        assert [f[0] for f in f2 if f[5] == 1] == [8, 9, 10, 11]
+        assert d2 == 0 and not rest2
+        return "IMU1 10 帧 / IMU2 8+4 帧，序号各自连续"
+
+    def _legacy_stream():
+        """只有 A5 5A 的旧固件：必须照常解析，且全部归到第一颗。"""
+        frames, _r, _s, _d = imu_parse_stream(
+            _pkt(IMU_USB_MAGIC, 3, 0, 2403, 1), 7, {})
+        assert len(frames) == 3 and all(f[5] == 0 for f in frames)
+        assert [f[0] for f in frames] == [7, 8, 9]
+        return "旧固件单颗兼容"
+
+    def _gap_drops():
+        """第二颗时间戳断档：丢帧只算在第二颗头上。"""
+        state, seq = {}, 0
+        imu_parse_stream(_pkt(IMU_USB_MAGIC2, 4, 0, 2403, 1), seq, state)
+        _f, _r, seq, drops = imu_parse_stream(
+            _pkt(IMU_USB_MAGIC2, 4, 20 * 2403, 2403, 2), seq, state)
+        assert drops == 16, drops     # 20 - 4 = 16 个周期的断档
+        return "断档丢帧 %d" % drops
+
+    check("双路分流 + 独立序号", _dual_stream)
+    check("旧固件兼容", _legacy_stream)
+    check("丢帧按颗统计", _gap_drops)
+
     print("[4] 开窗口并逐页签出图")
     root = tk.Tk()
     root.withdraw()

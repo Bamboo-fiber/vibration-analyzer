@@ -65,6 +65,89 @@ menu "IMU DAQ Configuration"
             default 2000
     endmenu
 
+    menu "Second IMU (own SPI bus)"
+        config IMU2_ENABLE
+            bool "Enable a second LSM6DS on its own SPI bus"
+            default y
+            help
+                The second sensor shares nothing with the first one: its own SPI
+                host and its own four pins, so the two FIFO drains never contend
+                for the same bus. Both sensors use the chip model selected above
+                and the same ODR / full-scale (one NVS config drives both).
+                Its packets go out with a different magic (A6 6A), so the host
+                can tell the two streams apart.
+
+        config IMU2_SPI_HOST
+            int "SPI host for the second IMU (2 = SPI2/FSPI, 3 = SPI3)"
+            default 3
+            range 2 3
+            depends on IMU2_ENABLE
+
+        config IMU2_SPI_MOSI_GPIO
+            int "IMU2 SPI MOSI GPIO"
+            default 40
+            range 0 48
+            depends on IMU2_ENABLE
+
+        config IMU2_SPI_MISO_GPIO
+            int "IMU2 SPI MISO GPIO"
+            default 41
+            range 0 48
+            depends on IMU2_ENABLE
+
+        config IMU2_SPI_SCLK_GPIO
+            int "IMU2 SPI SCLK GPIO"
+            default 39
+            range 0 48
+            depends on IMU2_ENABLE
+
+        config IMU2_SPI_CS_GPIO
+            int "IMU2 SPI CS GPIO"
+            default 42
+            range 0 48
+            depends on IMU2_ENABLE
+
+        config IMU2_INT1_GPIO
+            int "IMU2 INT1 (DRDY) GPIO (-1 when the board has no INT wire)"
+            default -1
+            range -1 48
+            depends on IMU2_ENABLE
+    endmenu
+
+    menu "OLED Status Display (I2C)"
+        config IMU_OLED_ENABLE
+            bool "Show status on a 128x64 SSD1306/SSD1315 OLED over I2C"
+            default y
+            help
+                Shows BOOT / IDLE / REC plus both sensor temperatures. The
+                display task runs on Core 0 at priority 1 (below the USB stream
+                and the console) and never touches SPI: temperatures are read by
+                the acquisition task and published through volatile floats.
+
+        config IMU_OLED_SDA_GPIO
+            int "OLED I2C SDA GPIO"
+            default 8
+            range 0 48
+            depends on IMU_OLED_ENABLE
+
+        config IMU_OLED_SCL_GPIO
+            int "OLED I2C SCL GPIO"
+            default 9
+            range 0 48
+            depends on IMU_OLED_ENABLE
+
+        config IMU_OLED_ADDR
+            hex "OLED I2C address (0x3C on most 4-pin modules, 0x3D on some)"
+            default 0x3C
+            depends on IMU_OLED_ENABLE
+
+        config IMU_OLED_I2C_HZ
+            int "OLED I2C clock (Hz)"
+            default 400000
+            range 100000 400000
+            depends on IMU_OLED_ENABLE
+    endmenu
+
     menu "Real-time Transport (USB & Wi-Fi UDP)"
         config IMU_USB_STREAM_DEFAULT_ON
             bool "Enable USB binary streaming on boot"

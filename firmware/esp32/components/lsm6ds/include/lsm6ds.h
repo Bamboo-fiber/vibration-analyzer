@@ -46,6 +46,15 @@ esp_err_t lsm6ds_register_drdy_isr(lsm6ds_handle_t handle, lsm6ds_drdy_cb_t cb, 
 esp_err_t lsm6ds_read_raw_6axis(lsm6ds_handle_t handle, lsm6ds_raw_data_t *out);
 esp_err_t lsm6ds_read_who_am_i(lsm6ds_handle_t handle, uint8_t *who_am_i);
 
+/* Die temperature in °C. One 2-byte burst read of OUT_TEMP_L/H (0x20/0x21);
+ * the sensor's temperature output rate is fixed (~12.5 Hz) and independent of
+ * the accelerometer ODR, so reading it once per second is plenty.
+ * Conversion uses the datasheet sensitivity (LSM6DSO/DSV: 256 LSB/°C,
+ * LSM6DS3: 16 LSB/°C; 25 °C reads 0). Verify against a known room
+ * temperature once — if the value is off by a large factor, the sensitivity
+ * for your part is different. */
+esp_err_t lsm6ds_read_temp_c(lsm6ds_handle_t handle, float *out_c);
+
 /* LSM6DSO tagged FIFO. Returns the number of gyro+accel pairs, or a negative esp_err_t. */
 bool lsm6ds_fifo_is_enabled(lsm6ds_handle_t handle);
 int lsm6ds_fifo_read(lsm6ds_handle_t handle, lsm6ds_raw_data_t *out, int max_out);
