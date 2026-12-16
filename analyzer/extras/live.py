@@ -17,7 +17,8 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG, IMU_COLORS, IMU_TITLES, UI_FONT
+from analyzer.config import (BAR_BG, IMU_COLORS, IMU_SENSOR2_COLOR,
+                             IMU_SENSOR_NAMES, IMU_TITLES, UI_FONT)
 from analyzer.dsp.spectrum import _amplitude_spectrum
 from analyzer.imu.device import (
     IMU_ACCEL_LSB_MG, IMU_GYRO_LSB_MDPS, IMU_PROJECT_DEFAULT, ImuSdkConfig,
@@ -163,7 +164,7 @@ class ImuLivePanel(tk.Frame):
     SPEC_FMAX_STEPS = (50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0)
     # 换 y 轴档位时只重画那一个子图：子图区域四周留出的像素（放刻度文字）。
     PAD_L, PAD_R, PAD_T, PAD_B = 70, 8, 6, 30
-    AX_CACHE_MAX = 48     # 子图底图缓存条数上限（每条约 0.5 MB）
+    AX_CACHE_MAX = 96     # 子图底图缓存条数上限（每条约 0.5 MB；分屏时格子翻倍）
 
     def __init__(self, master, viewer=None, on_exit=None):
         super().__init__(master, bg="#f5f5f5")
@@ -193,6 +194,9 @@ class ImuLivePanel(tk.Frame):
         self._starting = False
         self._closing = False
         self._start_gen = 0         # 连接请求代号：停止时 +1，过期的后台结果直接作废
+        self._skip_first_drops = False  # 串口启动后第一批的断档是停流问量程造成的，不算丢帧
+        self._rebuilding = False        # 正在整图重建（主线程占 GIL，采集线程会被饿住）
+        self._drops_rebuild = 0         # 整图重建期间丢的帧数（主动操作造成，单独记）
         self.recording = False
         self._csv_fh = None
         self._csv_w = None
@@ -211,10 +215,15 @@ class ImuLivePanel(tk.Frame):
         self._spec_fmax_cur = None  # 「自动」频率上限当前落在哪一档
         self._low_since = {}        # 各通道数据开始持续低于当前档的时间
         self._drawn_rev = -1        # 上次真正重画时的写入计数
-        self._title_lbls = {}
+        self._title_lbls = {}       # 格子键 → 叠在画布上的标题 Label
+        self._slots = []            # 当前布局的格子：[{key, ax, cells, ch}]
+        self._cols = 1              # 当前布局的列数（_thin_ticks 判末行用）
+        self.cells = []             # 当前要画的 (通道, 传感器) 列表
+        self.axes = {}              # (通道, 传感器) → Axes（叠加时两颗共用一个）
+        self.lines = {}             # (通道, 传感器) → Line2D
         self._lbl_t = 0.0           # 上次刷新标题/读数文字的时间
         self._stat_t = 0.0          # 上次刷新状态栏文字的时间
-        self._ax_cache = {}         # (通道, y 档, 时间窗, 画布尺寸) → 子图底图
+        self._ax_cache = {}         # (格子键, y 档, 时间窗, 画布尺寸) → 子图底图
         self._full_rebuilds = 0     # 整图重画次数（诊断用）
         self._draw_ms = 0.0         # 最近一帧重画耗时（诊断用）
 
@@ -225,6 +234,11 @@ class ImuLivePanel(tk.Frame):
         self.baud = tk.StringVar(value="921600")
         self.window_s = tk.StringVar(value="5")
         self.view_mode = tk.StringVar(value="波形")     # 波形 / 频谱
+        self.layout_mode = tk.StringVar(value="分屏")   # 分屏 / 叠加
+        # 通道过滤：全部 / 通道一 / 通道二
+        self.sensor_sel = tk.StringVar(value="全部")
+        # 轴过滤：六个轴各自一个勾选框（放在下拉菜单里），全勾 = 全显示
+        self.axis_vars = {ch: tk.BooleanVar(value=True) for ch in IMU_CH_KEYS}
         self.fmax = tk.StringVar(value="自动")          # 频谱横轴上限（Hz）
         self.accel_fs = tk.IntVar(value=8)
         self.gyro_fs = tk.IntVar(value=2000)
@@ -235,7 +249,9 @@ class ImuLivePanel(tk.Frame):
         self.stat_run = tk.StringVar(value="—")
         self.stat_pkt = tk.StringVar(value="—")
         self.stat_err = tk.StringVar(value="—")
-        self.readout = {k: tk.StringVar(value="--") for k in IMU_CH_KEYS}
+        # 读数条按 (通道, 传感器) 存；实际显示哪些由 _rebuild_readout 决定
+        self.readout = {(k, s): tk.StringVar(value="--")
+                        for k in IMU_CH_KEYS for s in (0, 1)}
 
         self._build()
         self._preset_from_project()
@@ -309,9 +325,37 @@ class ImuLivePanel(tk.Frame):
                      values=(250, 500, 1000, 2000)).pack(side=tk.LEFT, padx=(2, 2),
                                                           pady=4)
         lab(rng, "°/s", pad=(0, 14))
+        # 布局：分屏 = 同一通道的两颗左右相邻（各占一格）；叠加 = 两颗画在同一格。
+        # 颜色规则全程一致：通道一 = 通道原色，通道二 = 深灰。颜色永远表示「哪颗」，
+        # 位置和标题表示「哪个轴」，切换布局时不用重新学配色。
+        lab(rng, "布局", pad=(0, 0))
+        for _lay in ("分屏", "叠加"):
+            ttk.Radiobutton(rng, text=_lay, value=_lay,
+                            variable=self.layout_mode,
+                            command=self._on_layout).pack(side=tk.LEFT,
+                                                           padx=(2, 2), pady=3)
+        # 通道过滤：只看其中一颗时，另一颗的格子整个不建，格子变大。
+        lab(rng, "通道", pad=(8, 0))
+        cb_sens = ttk.Combobox(rng, textvariable=self.sensor_sel, width=7,
+                               state="readonly",
+                               values=("全部",) + IMU_SENSOR_NAMES)
+        cb_sens.pack(side=tk.LEFT, padx=(2, 2), pady=4)
+        cb_sens.bind("<<ComboboxSelected>>", lambda e: self._on_layout())
+        # 轴过滤：下拉菜单里六个勾选框。全不勾时按「全选」处理（不留空图）。
+        lab(rng, "显示轴", pad=(8, 0))
+        self._axis_btn = ttk.Menubutton(rng, text="全部 ▾", width=8)
+        self._axis_menu = tk.Menu(self._axis_btn, tearoff=0)
+        for _ch in IMU_CH_KEYS:
+            self._axis_menu.add_checkbutton(
+                label=IMU_TITLES[_ch], variable=self.axis_vars[_ch],
+                command=self._on_axis_menu)
+        self._axis_menu.add_separator()
+        self._axis_menu.add_command(label="全选", command=self._axes_all)
+        self._axis_btn["menu"] = self._axis_menu
+        self._axis_btn.pack(side=tk.LEFT, padx=(2, 2), pady=4)
         # 波形 / 频谱切换：频谱用同一批子图，只是换横轴和纵轴含义，
         # 底图缓存机制完全复用。
-        lab(rng, "视图", pad=(0, 0))
+        lab(rng, "视图", pad=(8, 0))
         for _mode in ("波形", "频谱"):
             ttk.Radiobutton(rng, text=_mode, value=_mode,
                             variable=self.view_mode,
@@ -336,42 +380,17 @@ class ImuLivePanel(tk.Frame):
                          foreground="#444", font=(UI_FONT, 9))
             w.pack(side=tk.LEFT, padx=pad, pady=(0, 4))
 
-        vals = tk.Frame(self, bg=BAR_BG)
-        vals.pack(side=tk.BOTTOM, fill=tk.X)
-        for i, k in enumerate(IMU_CH_KEYS):
-            lab(vals, k.upper(), pad=(8 if i == 0 else 14, 0), fg=IMU_COLORS[k])
-            w = tk.Label(vals, textvariable=self.readout[k], width=11,
-                         background=BAR_BG, foreground="#111",
-                         font=("Consolas", 10))
-            w.pack(side=tk.LEFT, padx=(2, 0), pady=4)
+        # 读数条按当前显示的格子重建（布局 / 通道 / 轴过滤一变就重排）
+        self._vals = tk.Frame(self, bg=BAR_BG)
+        self._vals.pack(side=tk.BOTTOM, fill=tk.X)
 
-        # ---- 六个轴各一个图框（2 列 × 3 行，和波形页「六轴全览」同款排版）----
+        # ---- 图框：具体几行几列由 _build_grid 按布局决定 ----
         # 最后再 pack，让 expand 只吃剩下的空间
         chart = tk.Frame(self, bg="#ffffff")
         chart.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         tb_frame = tk.Frame(chart)
         tb_frame.pack(side=tk.BOTTOM, fill=tk.X)
         self.fig = _mpl.Figure(figsize=(12.5, 8.2), dpi=100)
-        gs = _mpl.GridSpec(3, 2, figure=self.fig, left=0.055, right=0.985,
-                      top=0.90, bottom=0.085, hspace=0.62, wspace=0.24)
-        self.axes = {}
-        self.lines = {}
-        self.lines2 = {}          # 第二颗传感器：同色虚线
-        for i, ch in enumerate(IMU_CH_KEYS):
-            r, c = divmod(i, 2)
-            ax = self.fig.add_subplot(gs[r, c])
-            self.lines[ch], = ax.plot([], [], color=IMU_COLORS[ch],
-                                      linewidth=1.3)
-            self.lines2[ch], = ax.plot([], [], color=IMU_COLORS[ch],
-                                       linewidth=1.0, linestyle="--",
-                                       alpha=0.8)
-            kind = "a" if ch[0] == "a" else "g"
-            init = self.Y_INIT[kind]
-            ax.set_ylim(-init, init)
-            ax.set_xlim(-5.0, 0.0)
-            ax.grid(True, alpha=0.3)
-            ax.tick_params(labelsize=8)
-            self.axes[ch] = ax
         self.canvas = _mpl.FigureCanvasTkAgg(self.fig, master=chart)
         self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self.mpl_toolbar = _mpl.NavigationToolbar2Tk(self.canvas, tb_frame)
@@ -379,17 +398,208 @@ class ImuLivePanel(tk.Frame):
         cv = self.canvas.get_tk_widget()
         cv.bind("<Configure>", self._on_resize, add="+")
         self._cv_size = None
+        self._bg = None
+        self._build_grid()
+        self._static_redraw()
+
+    # ---------------- 布局 ----------------
+
+    def _sensors_shown(self):
+        """通道过滤 → 要画的传感器编号元组。"""
+        sel = self.sensor_sel.get()
+        for i, name in enumerate(IMU_SENSOR_NAMES):
+            if sel == name:
+                return (i,)
+        return (0, 1)
+
+    def _channels_shown(self):
+        """轴过滤 → 要画的通道列表；一个都不勾时按全选处理（不留空图）。"""
+        chs = [ch for ch in IMU_CH_KEYS if self.axis_vars[ch].get()]
+        return chs or list(IMU_CH_KEYS)
+
+    @staticmethod
+    def _line_color(ch, s):
+        """颜色永远表示「哪颗」：通道一用通道原色，通道二固定深灰。"""
+        return IMU_COLORS[ch] if s == 0 else IMU_SENSOR2_COLOR
+
+    def _style_ax(self, ax, ch):
+        """按当前视图（波形 / 频谱）给新建的坐标轴定初始范围。"""
+        kind = "a" if ch[0] == "a" else "g"
+        if self.view_mode.get() == "频谱":
+            ax.set_xlim(0.0, self._spec_fmax_cur or 100.0)
+            ax.set_ylim(0.0, self.SPEC_INIT)
+            ax.set_xlabel("频率 (Hz)", fontsize=8)
+        else:
+            init = self.Y_INIT[kind]
+            ax.set_ylim(-init, init)
+            ax.set_xlim(-self._win(), 0.0)
+            ax.set_xlabel("", fontsize=8)
+        ax.grid(True, alpha=0.3)
+        ax.tick_params(labelsize=8)
+
+    def _thin_ticks(self):
+        """精简刻度文字：12 格时整图 draw 要 356 ms，其中 336 ms 是刻度文字。
+
+        分屏下一行 4 格共用同一个 x 范围、同通道两格共用同一档 y，刻度数字
+        大量重复。这里只留一份：x 标签只给最下面一行，y 标签只给每个通道的
+        左格（通道二的右格靠位置和标题区分，档位与左格相同）。
+        精确数值看标题 Label 上的 min/max/均值，不依赖刻度密度。
+        """
+        from matplotlib.ticker import MaxNLocator
+        rows = max(1, -(-len(self._slots) // self._cols))
+        for slot in self._slots:
+            ax = slot["ax"]
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=4, prune="both"))
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=4, prune="both"))
+            r = slot.get("row", 0)
+            bottom = (r == rows - 1)
+            slot["labelbottom"] = bottom
+            ax.tick_params(labelbottom=bottom,
+                           labelleft=slot.get("labelleft", True))
+
+    def _build_grid(self):
+        """按当前 布局 / 通道 / 轴过滤 重建全部坐标轴、曲线、标题和读数条。
+
+        布局切换本质上就是整图重建（和改时间窗、缩放窗口走同一条路径），所以
+        这里不新造机制：fig.clear() → 重新 add_subplot → 作废底图缓存。
+
+        分屏：同一通道的两颗左右相邻、共用一档 y 轴，幅度一眼可比。
+        叠加：两颗画进同一格，用来看相位关系；顶部加共用图例。
+        """
+        chs = self._channels_shown()
+        sens = self._sensors_shown()
+        split = self.layout_mode.get() == "分屏"
+        per_row = 2 if len(chs) > 1 else 1
+        rows = -(-len(chs) // per_row)              # 向上取整
+        cols = per_row * (len(sens) if split else 1)
+
+        self.fig.clear()
+        gs = _mpl.GridSpec(
+            rows, cols, figure=self.fig,
+            left=0.055, right=0.985, top=0.90, bottom=0.085,
+            hspace=0.62 if rows <= 3 else 0.48,
+            wspace=0.24 if cols <= 2 else 0.30)
+        self._cols = cols
+
+        self.axes = {}
+        self.lines = {}
+        self._slots = []
+        self.cells = []
+        for i, ch in enumerate(chs):
+            r, c = divmod(i, per_row)
+            if split:
+                # 每个传感器一格，同通道的两格左右相邻
+                for j, s in enumerate(sens):
+                    ax = self.fig.add_subplot(gs[r, c * len(sens) + j])
+                    self._style_ax(ax, ch)
+                    key = (ch, s)
+                    self.lines[key], = ax.plot(
+                        [], [], color=self._line_color(ch, s), linewidth=1.3,
+                        linestyle="--" if s else "-")
+                    self.axes[key] = ax
+                    self.cells.append(key)
+                    self._slots.append({"key": key, "ax": ax, "row": r,
+                                        "cells": [key], "ch": ch,
+                                        # 同通道两格共用一档 y，右格不必重复刻度
+                                        "labelleft": (j == 0)})
+            else:
+                ax = self.fig.add_subplot(gs[r, c])
+                self._style_ax(ax, ch)
+                cells = []
+                for s in sens:
+                    key = (ch, s)
+                    self.lines[key], = ax.plot(
+                        [], [], color=self._line_color(ch, s),
+                        linewidth=1.3 if s == 0 else 1.1,
+                        linestyle="--" if s else "-",
+                        alpha=1.0 if s == 0 else 0.85)
+                    self.axes[key] = ax
+                    self.cells.append(key)
+                    cells.append(key)
+                self._slots.append({"key": (ch, tuple(sens)), "ax": ax, "row": r,
+                                    "cells": cells, "ch": ch,
+                                    "labelleft": True})
+        self._thin_ticks()
+
+        # 叠加时两颗叠在一格，光靠位置分不出谁是谁，顶部给一个共用图例。
+        # 图例线用中性色：颜色表示「哪颗」而不是「哪个轴」，用红色会让人误读。
+        if not split and len(sens) > 1:
+            from matplotlib.lines import Line2D
+            handles = [Line2D([], [], color="#111111" if s == 0 else IMU_SENSOR2_COLOR,
+                              linewidth=1.6, linestyle="--" if s else "-")
+                       for s in sens]
+            labels = ["%s（彩色实线）" % IMU_SENSOR_NAMES[s] if s == 0
+                      else "%s（灰虚线）" % IMU_SENSOR_NAMES[s] for s in sens]
+            self.fig.legend(handles, labels,
+                            loc="upper center", ncol=len(sens), frameon=False,
+                            fontsize=9, bbox_to_anchor=(0.5, 0.995))
+
         # 标题（min/max/均值）用叠在画布上的 Tk Label，刷新几乎零开销；
         # matplotlib 自己的 set_title 每帧重排 6 段中文要 ~60 ms。
-        for ch in IMU_CH_KEYS:
-            lb = tk.Label(cv, text=IMU_TITLES[ch], bg="#ffffff", fg="#111111",
-                          font=(UI_FONT, 9, "bold"), bd=0, padx=0, pady=0)
-            self._title_lbls[ch] = lb
+        cv = self.canvas.get_tk_widget()
+        for lb in self._title_lbls.values():
+            lb.destroy()
+        self._title_lbls = {}
+        for slot in self._slots:
+            self._title_lbls[slot["key"]] = tk.Label(
+                cv, text="", bg="#ffffff", fg="#111111",
+                font=(UI_FONT, 9, "bold"), bd=0, padx=0, pady=0,
+                justify="center")
+
+        # 换布局 = 新坐标轴：档位、底图、缓存全部作废
+        self._ylim = {}
+        self._sylim = {}
+        self._low_since = {}
+        self._ax_cache.clear()
         self._bg = None
+        self._bg_key = None
+        self._drawn_rev = -1
+        self._rebuild_readout()
         self.after_idle(self._place_titles)
 
+    def _rebuild_readout(self):
+        """读数条按当前格子重排：每格一个「轴名 + 当前值」，传感器换组时加组名。"""
+        for w in self._vals.winfo_children():
+            w.destroy()
+        prev_s = None
+        for i, (ch, s) in enumerate(self.cells):
+            if s != prev_s:
+                tk.Label(self._vals, text=IMU_SENSOR_NAMES[s],
+                         background=BAR_BG,
+                         foreground=self._line_color(ch, s),
+                         font=(UI_FONT, 9, "bold")).pack(
+                             side=tk.LEFT,
+                             padx=(8 if i == 0 else 14, 2), pady=4)
+                prev_s = s
+            tk.Label(self._vals, text=ch.upper(), background=BAR_BG,
+                     foreground=IMU_COLORS[ch],
+                     font=(UI_FONT, 9)).pack(side=tk.LEFT, padx=(6, 0), pady=4)
+            tk.Label(self._vals, textvariable=self.readout[(ch, s)], width=9,
+                     background=BAR_BG, foreground="#111",
+                     font=("Consolas", 9)).pack(side=tk.LEFT, padx=(2, 0),
+                                                pady=4)
+
+    def _axis_btn_text(self):
+        on = [ch for ch in IMU_CH_KEYS if self.axis_vars[ch].get()]
+        if len(on) == len(IMU_CH_KEYS):
+            return "全部 ▾"
+        return (" ".join(ch.upper() for ch in on) or "全部") + " ▾"
+
+    def _on_axis_menu(self):
+        self._axis_btn.configure(text=self._axis_btn_text())
+        self._reset_axes()
+
+    def _axes_all(self):
+        for v in self.axis_vars.values():
+            v.set(True)
+        self._on_axis_menu()
+
+    def _on_layout(self):
+        """布局 / 通道过滤变了：整图重建。"""
+        self._reset_axes()
+
     def _place_titles(self):
-        """把六个标题 Label 摆到各自子图正上方（随窗口缩放重新摆）。"""
+        """把标题 Label 摆到各自子图正上方（随窗口缩放重新摆）。"""
         try:
             W = self.canvas.get_tk_widget().winfo_width()
             H = self.canvas.get_tk_widget().winfo_height()
@@ -397,9 +607,12 @@ class ImuLivePanel(tk.Frame):
             return
         if W < 120 or H < 100:
             return
-        for ch, lb in self._title_lbls.items():
+        for slot in self._slots:
+            lb = self._title_lbls.get(slot["key"])
+            if lb is None:
+                continue
             try:
-                pos = self.axes[ch].get_position()
+                pos = slot["ax"].get_position()
                 cx = int((pos.x0 + pos.x1) * 0.5 * W)
                 top = int((1.0 - pos.y1) * H) - 2
                 lb.place(x=cx, y=max(0, top), anchor="s")
@@ -513,6 +726,21 @@ class ImuLivePanel(tk.Frame):
                               np.int64, m)
             seq_all = np.fromiter((f[0] for f in frames), np.int64, m)
             ts_all = np.fromiter((f[1] for f in frames), np.float64, m)
+            # 串口启动时先停流问量程（_ask_cfg），这期间固件照常采集，恢复流后
+            # 第一批的序号会跳过那 ~20 ms。这不是传输丢帧，是主动停流造成的，
+            # 不该记进丢帧数——否则状态栏从第一秒起就挂着几十帧，用户会误以为
+            # 一直在丢。只豁免启动后的第一批，之后的断档照常统计。
+            first_batch = self._skip_first_drops
+            if first_batch:
+                self._skip_first_drops = False
+                drops = 0
+            # 整图重建（切布局 / 切视图 / 改过滤）时主线程要连着占住 GIL
+            # 200~370 ms，串口读取线程抢不到 GIL，驱动缓冲满了就丢。实测对照：
+            # 不重建时 12.5 秒 0 丢帧，每次重建丢 ~70 帧（约 20 ms 数据）。
+            # 这是主动操作造成的断档，不是传输质量出问题，单独记一笔。
+            if self._rebuilding:
+                self._drops_rebuild += int(drops)
+                drops = 0
             if drops:
                 self.drops += int(drops)
             rows = []
@@ -543,10 +771,13 @@ class ImuLivePanel(tk.Frame):
                 # 批量包没有序号，seq 是主机自己连着编的，靠它数不出丢帧；
                 # 解析器按包头时间戳的断档算好丢帧数单独传进来（上面已累加）。
                 # 旧 32 字节帧自带序号，seq 跳变才是真的丢帧（批量包这里恒为 0）。
-                if k > 1:
+                # 启动后第一批、整图重建期间同样豁免：断档是主动停流 / 主线程
+                # 重建造成的，不是传输丢帧。
+                quiet = first_batch or self._rebuilding
+                if k > 1 and not quiet:
                     d = (np.diff(seq) - 1) & 0xFFFF
                     self.drops += int(np.count_nonzero((d > 0) & (d < 2000)))
-                if self._last_seq[s] is not None:
+                if self._last_seq[s] is not None and not quiet:
                     d = int((seq[0] - self._last_seq[s] - 1) & 0xFFFF)
                     if 0 < d < 2000:
                         self.drops += d
@@ -630,34 +861,39 @@ class ImuLivePanel(tk.Frame):
         yy[1::2] = maxs
         return xx, yy
 
-    def _axes_region(self, ch, rend):
-        """子图连同四周刻度文字的像素区域（裁到 Figure 范围内）。"""
+    def _axes_region(self, slot, rend):
+        """子图连同四周刻度文字的像素区域（裁到 Figure 范围内）。
+
+        留白按这一格实际有没有刻度文字取：分屏时右格没有 y 标签、上面几行没有
+        x 标签，固定留 70 px 会把隔壁子图的区域圈进来——重画底图时那块会被刷白，
+        恢复缓存后隔壁就缺一块。
+        """
         from matplotlib.transforms import Bbox
-        bb = self.axes[ch].get_window_extent(rend)
+        bb = slot["ax"].get_window_extent(rend)
         fb = self.fig.bbox
-        x0 = max(fb.x0, bb.x0 - self.PAD_L)
-        y0 = max(fb.y0, bb.y0 - self.PAD_B)
+        pad_l = self.PAD_L if slot.get("labelleft", True) else 6
+        pad_b = self.PAD_B if slot.get("labelbottom", True) else 6
+        x0 = max(fb.x0, bb.x0 - pad_l)
+        y0 = max(fb.y0, bb.y0 - pad_b)
         x1 = min(fb.x1, bb.x1 + self.PAD_R)
         y1 = min(fb.y1, bb.y1 + self.PAD_T)
         return Bbox([[x0, y0], [x1, y1]])
 
-    def _capture_axes_bg(self, ch):
+    def _capture_axes_bg(self, slot):
         """按当前 y 档重画单个子图的坐标轴，返回这块区域的底图。
 
         比整图 draw() 便宜一个量级（实测 ~23 ms vs ~150 ms），而且结果可以
-        按 (通道, 档位, 时间窗, 画布尺寸) 缓存：来回换档时直接贴缓存。
+        按 (格子, 档位, 时间窗, 画布尺寸) 缓存：来回换档时直接贴缓存。
         """
         from matplotlib.path import Path
         from matplotlib.transforms import IdentityTransform
         rend = self.canvas.get_renderer()
-        ax = self.axes[ch]
-        ln = self.lines[ch]
-        ln2 = self.lines2[ch]
-        keep = ln.get_data()
-        keep2 = ln2.get_data()
-        ln.set_data([], [])            # 底图里不能带曲线，否则会留残影
-        ln2.set_data([], [])
-        bb = self._axes_region(ch, rend)
+        ax = slot["ax"]
+        lns = [self.lines[k] for k in slot["cells"]]
+        keep = [ln.get_data() for ln in lns]
+        for ln in lns:
+            ln.set_data([], [])            # 底图里不能带曲线，否则会留残影
+        bb = self._axes_region(slot, rend)
         gc = rend.new_gc()
         gc.set_linewidth(0)
         gc.set_foreground("white", isRGBA=False)
@@ -666,8 +902,8 @@ class ImuLivePanel(tk.Frame):
         rend.draw_path(gc, quad, IdentityTransform(), (1.0, 1.0, 1.0, 1.0))
         ax.draw(rend)
         reg = self.canvas.copy_from_bbox(bb)
-        ln.set_data(*keep)
-        ln2.set_data(*keep2)
+        for ln, k in zip(lns, keep):
+            ln.set_data(*k)
         return reg
 
     def _pick_step(self, key, need, now, steps, store):
@@ -774,8 +1010,8 @@ class ImuLivePanel(tk.Frame):
         self._spec_fmax_cur = None
         if self.view_mode.get() == "频谱":
             fmax = self._spec_fmax(self.rate_est or float(self.odr.get()))
-            for ch in IMU_CH_KEYS:
-                self.axes[ch].set_xlim(0.0, fmax)
+            for slot in self._slots:
+                slot["ax"].set_xlim(0.0, fmax)
         self._bg = None
         self._bg_key = None
         self._ax_cache.clear()
@@ -783,32 +1019,27 @@ class ImuLivePanel(tk.Frame):
         self._static_redraw()
 
     def _reset_axes(self):
-        """按当前视图（波形 / 频谱）重置坐标轴，并作废所有底图缓存。"""
-        spec = self.view_mode.get() == "频谱"
-        win = self._win()
-        if spec and self._spec_fmax_cur is None:
+        """按当前视图 / 布局 / 过滤条件重建全部坐标轴，并作废所有底图缓存。
+
+        视图（波形↔频谱）、布局（分屏↔叠加）、通道和轴过滤的共同出口：都是
+        「坐标轴要换一套」，所以统一走 _build_grid 整图重建。
+
+        采集状态下**不**在这里画整图：底图已作废，下一帧 _redraw 必然会走
+        整图重建，在这儿先画一遍等于同一帧画两次（实测切换布局时主线程多冻
+        115 ms）。非采集状态没有下一帧，才需要立刻画出来。
+        """
+        if self.view_mode.get() == "频谱" and self._spec_fmax_cur is None:
             self._spec_fmax(self.rate_est or float(self.odr.get()))
-        for ch in IMU_CH_KEYS:
-            self.lines[ch].set_data([], [])
-            self.lines2[ch].set_data([], [])
-            ax = self.axes[ch]
-            if spec:
-                ax.set_xlim(0.0, self._spec_fmax_cur or 100.0)
-                ax.set_ylim(0.0, self.SPEC_INIT)
-                ax.set_xlabel("频率 (Hz)", fontsize=8)
-            else:
-                init = self.Y_INIT["a" if ch[0] == "a" else "g"]
-                ax.set_ylim(-init, init)
-                ax.set_xlim(-win, 0.0)
-                ax.set_xlabel("", fontsize=8)
-        self._ylim = {}
-        self._sylim = {}
-        self._low_since = {}
-        self._ax_cache.clear()
-        self._bg = None
-        self._bg_key = None
-        self._drawn_rev = -1
-        self._static_redraw()
+        self._rebuilding = True
+        try:
+            self._build_grid()
+            if not self.collecting:
+                self._static_redraw()
+                self._rebuilding = False
+        except Exception:                               # noqa: BLE001
+            self._rebuilding = False
+            raise
+        # 采集状态下整图要到下一帧 _paint 才画，标志留到那时再清
 
     def _redraw(self):
         t_start = time.perf_counter()
@@ -842,157 +1073,208 @@ class ImuLivePanel(tk.Frame):
         if spec:
             fmax = self._spec_fmax(rate)
             xkey = ("spec", fmax)
-            pairs, pairs2, titles, last, changed = self._prep_spectrum(
+            pairs, titles, last, changed = self._prep_spectrum(
                 segs, rate, fmax, now)
         else:
             xkey = ("wave", win)
-            pairs, pairs2, titles, last, changed = self._prep_wave(segs, now)
-        self._paint(pairs, pairs2, titles, last, changed, xkey, now, t_start)
+            pairs, titles, last, changed = self._prep_wave(segs, now)
+        self._paint(pairs, titles, last, changed, xkey, now, t_start)
+
+    def _slots_of_ch(self, ch):
+        """某个通道当前占的格子（分屏两颗各一格，叠加只有一格）。"""
+        return [sl for sl in self._slots if sl["ch"] == ch]
+
+    def _built_channels(self):
+        """已建出来的通道（按格子顺序）。
+
+        数据准备一律以「实际建出来的格子」为准，而不是回头再读一遍过滤变量：
+        两边一旦不同步（变量改了但还没重建），按变量算就会给不存在的格子
+        准备数据，绘制时越界。
+        """
+        out = []
+        for sl in self._slots:
+            if sl["ch"] not in out:
+                out.append(sl["ch"])
+        return out
+
+    def _built_sensors(self, ch):
+        """某通道实际建了哪几颗。"""
+        out = []
+        for sl in self._slots_of_ch(ch):
+            for key in sl["cells"]:
+                if key[1] not in out:
+                    out.append(key[1])
+        return out
+
+    def _title_of(self, slot, cell_txt):
+        """把一格内各曲线的统计拼成标题。
+
+        分屏：一格一条线，但格子只有约 240 px 宽，单行放不下「轴名 + 传感器
+        名 + 三个统计」，所以拆成两行（实测单行 362 px 会溢出画布右缘）。
+        叠加：一格两条线，标题两行，每颗一行。
+        """
+        ch = slot["ch"]
+        lines = []
+        for n, key in enumerate(slot["cells"]):
+            s = key[1]
+            if len(slot["cells"]) == 1:
+                lines.append("%s · %s" % (IMU_TITLES[ch], IMU_SENSOR_NAMES[s]))
+                lines.append(cell_txt.get(key, "—"))
+            else:
+                head = IMU_TITLES[ch] if n == 0 else ""
+                lines.append("%s  %s %s" % (head, IMU_SENSOR_NAMES[s],
+                                            cell_txt.get(key, "—")))
+        return "\n".join(lines)
 
     def _prep_wave(self, segs, now):
-        """波形视图：每通道一条 min/max 包络曲线 + min/max/均值标题。"""
-        pairs = {}        # 第一颗
-        pairs2 = {}       # 第二颗
-        titles = {}
-        last = {}
-        changed_chs = []
-        for i, ch in enumerate(IMU_CH_KEYS):
+        """波形视图：每格一条 min/max 包络曲线 + min/max/均值标题。"""
+        pairs = {}          # (通道, 传感器) → (x, y)
+        titles = {}         # 格子键 → 标题文字
+        last = {}           # (通道, 传感器) → 当前值
+        changed = []        # y 档位变了的格子
+        for ch in self._built_channels():
+            i = IMU_CH_KEYS.index(ch)
             unit = "g" if ch[0] == "a" else "°/s"
             fmt = "%.3f" if ch[0] == "a" else "%.1f"
-            ys = [seg[1][:, i] if seg[1].size else np.empty(0) for seg in segs]
-            stats = []
-            for y in ys:
-                if y.size:
-                    stats.append((float(np.min(y)), float(np.max(y)),
-                                  float(np.mean(y))))
-                else:
-                    stats.append(None)
-            # y 轴档位看两颗的并集：任何一颗超档都要抬档，否则另一颗会被削顶
-            have = [s for s in stats if s is not None]
+            sens = self._built_sensors(ch)
+            ys = {s: (segs[s][1][:, i] if segs[s][1].size else np.empty(0))
+                  for s in sens}
+            stats = {}
+            for s, y in ys.items():
+                stats[s] = ((float(np.min(y)), float(np.max(y)),
+                             float(np.mean(y))) if y.size else None)
+            # y 轴档位看同通道两颗的并集：任何一颗超档都要抬档，否则另一颗会被
+            # 削顶。分屏时左右两格共用这一档，幅度才能直接比。
+            have = [v for v in stats.values() if v is not None]
             if have:
-                lo = min(s[0] for s in have)
-                hi = max(s[1] for s in have)
-                bound, changed = self._pick_bound(ch, lo, hi, now)
-                if changed:
-                    changed_chs.append(ch)
-                    self.axes[ch].set_ylim(-bound, bound)
-            title = IMU_TITLES[ch]
-            if stats[0] is not None:
-                lo, hi, mu = stats[0]
-                title = ("%s    min=%s  max=%s  均值=%s  （%s）"
-                         % (IMU_TITLES[ch], fmt % lo, fmt % hi, fmt % mu, unit))
-            if stats[1] is not None:
-                lo, hi, _mu = stats[1]
-                title += "  |  IMU2 min=%s max=%s" % (fmt % lo, fmt % hi)
-            titles[ch] = title
-            last[ch] = float(ys[0][-1]) if ys[0].size else None
-            pairs[ch] = self._envelope(segs[0][0], ys[0], self.PLOT_BUCKETS)
-            pairs2[ch] = self._envelope(segs[1][0], ys[1], self.PLOT_BUCKETS)
-        return pairs, pairs2, titles, last, changed_chs
+                lo = min(v[0] for v in have)
+                hi = max(v[1] for v in have)
+                bound, chg = self._pick_bound(ch, lo, hi, now)
+                if chg:
+                    for sl in self._slots_of_ch(ch):
+                        sl["ax"].set_ylim(-bound, bound)
+                        changed.append(sl)
+            cell_txt = {}
+            for s, y in ys.items():
+                key = (ch, s)
+                if stats[s] is None:
+                    cell_txt[key] = "（未接）"
+                else:
+                    lo, hi, mu = stats[s]
+                    cell_txt[key] = ("min=%s  max=%s  均值=%s  （%s）"
+                                     % (fmt % lo, fmt % hi, fmt % mu, unit))
+                last[key] = float(y[-1]) if y.size else None
+                pairs[key] = self._envelope(segs[s][0], y, self.PLOT_BUCKETS)
+            for sl in self._slots_of_ch(ch):
+                titles[sl["key"]] = self._title_of(sl, cell_txt)
+        return pairs, titles, last, changed
 
     def _prep_spectrum(self, segs, rate, fmax, now):
-        """频谱视图：每通道一条幅值谱 + 主峰频率/幅值标题。"""
+        """频谱视图：每格一条幅值谱 + 主峰频率/幅值标题。"""
         pairs = {}
-        pairs2 = {}
         titles = {}
         last = {}
-        changed_chs = []
-        for i, ch in enumerate(IMU_CH_KEYS):
+        changed = []
+        for ch in self._built_channels():
+            i = IMU_CH_KEYS.index(ch)
             unit = "g" if ch[0] == "a" else "°/s"
             fmt = "%.4f" if ch[0] == "a" else "%.2f"
-            ys = [seg[1][:, i] if seg[1].size else np.empty(0) for seg in segs]
-            peaks = []
-            curves = []
-            for y in ys:
+            sens = self._built_sensors(ch)
+            peaks = {}
+            curves = {}
+            for s in sens:
+                y = segs[s][1][:, i] if segs[s][1].size else np.empty(0)
                 f, a = self._spectrum_of(y, rate)
                 if f.size:
                     m = f <= fmax
                     f, a = f[m], a[m]
-                    if a.size:
-                        j = int(np.argmax(a))
-                        peaks.append((float(f[j]), float(a[j])))
-                        curves.append(self._envelope(f, a, self.PLOT_BUCKETS))
-                        continue
-                peaks.append(None)
-                curves.append((f, a))
-            have = [p for p in peaks if p is not None]
+                if a.size:
+                    j = int(np.argmax(a))
+                    peaks[s] = (float(f[j]), float(a[j]))
+                    curves[s] = self._envelope(f, a, self.PLOT_BUCKETS)
+                else:
+                    peaks[s] = None
+                    curves[s] = (f, a)
+                last[(ch, s)] = float(y[-1]) if y.size else None
+            have = [p for p in peaks.values() if p is not None]
             if have:
                 need = max(p[1] for p in have) * 1.15
-                bound, changed = self._pick_step(ch, need, now,
-                                                 self.SPEC_STEPS, self._sylim)
-                if changed:
-                    changed_chs.append(ch)
-                    self.axes[ch].set_ylim(0.0, bound)
-            title = "%s 频谱" % IMU_TITLES[ch]
-            if peaks[0] is not None:
-                title = ("%s 频谱    主峰 %.1f Hz  幅值 %s %s"
-                         % (IMU_TITLES[ch], peaks[0][0], fmt % peaks[0][1], unit))
-            if peaks[1] is not None:
-                title += "  |  IMU2 主峰 %.1f Hz %s" % (peaks[1][0],
-                                                       fmt % peaks[1][1])
-            titles[ch] = title
-            last[ch] = float(ys[0][-1]) if ys[0].size else None
-            pairs[ch], pairs2[ch] = curves
-        return pairs, pairs2, titles, last, changed_chs
+                bound, chg = self._pick_step(ch, need, now,
+                                             self.SPEC_STEPS, self._sylim)
+                if chg:
+                    for sl in self._slots_of_ch(ch):
+                        sl["ax"].set_ylim(0.0, bound)
+                        changed.append(sl)
+            cell_txt = {}
+            for s in sens:
+                key = (ch, s)
+                pairs[key] = curves[s]
+                if peaks[s] is None:
+                    cell_txt[key] = "（未接）"
+                else:
+                    cell_txt[key] = ("频谱  主峰 %.1f Hz  幅值 %s %s"
+                                     % (peaks[s][0], fmt % peaks[s][1], unit))
+            for sl in self._slots_of_ch(ch):
+                titles[sl["key"]] = self._title_of(sl, cell_txt)
+        return pairs, titles, last, changed
 
-    def _paint(self, pairs, pairs2, titles, last, changed_chs, xkey, now,
-               t_start):
+    def _paint(self, pairs, titles, last, changed, xkey, now, t_start):
         """底图 + 局部 blit：两种视图共用，只是传进来的曲线和横轴设定不同。"""
         need_full = (self._bg is None or self._bg_key != xkey)
         if self._bg_key != xkey:
             kind, val = xkey
-            for ch in IMU_CH_KEYS:
+            for slot in self._slots:
                 if kind == "spec":
-                    self.axes[ch].set_xlim(0.0, val)
+                    slot["ax"].set_xlim(0.0, val)
                 else:
-                    self.axes[ch].set_xlim(-val, 0.0)
+                    slot["ax"].set_xlim(-val, 0.0)
             self._bg_key = xkey
         if need_full:
             # 整图重建（窗口缩放 / 改时间窗 / 切换视图 / 首次）：必须先把曲线
             # 清空再 draw，否则旧曲线会被烧进底图，之后每帧都在旧波形上叠新
             # 波形（残影）。
-            for ch in IMU_CH_KEYS:
-                self.lines[ch].set_data([], [])
-                self.lines2[ch].set_data([], [])
+            for key in self.cells:
+                self.lines[key].set_data([], [])
             self.canvas.draw()
             self._bg = self.canvas.copy_from_bbox(self.fig.bbox)
             self._full_rebuilds += 1
+            self._rebuilding = False       # 整图画完了，这期间的断档不再豁免
         else:
             self.canvas.restore_region(self._bg)
-            if changed_chs:
+            if changed:
                 # 换 y 轴档：只重画受影响的那几个子图（~23 ms/个），并且按
-                # (通道, 视图, 档位, 横轴设定, 画布尺寸) 缓存，档位来回跳时直接贴图。
+                # (格子, 视图, 档位, 横轴设定, 画布尺寸) 缓存，档位来回跳时直接贴图。
                 cv = self.canvas.get_tk_widget()
                 size = (cv.winfo_width(), cv.winfo_height())
                 store = self._sylim if xkey[0] == "spec" else self._ylim
-                for ch in changed_chs:
-                    key = (ch, xkey[0], store.get(ch), xkey, size)
+                for slot in changed:
+                    key = (slot["key"], xkey[0], store.get(slot["ch"]),
+                           xkey, size)
                     reg = self._ax_cache.get(key)
                     if reg is None:
-                        reg = self._capture_axes_bg(ch)
+                        reg = self._capture_axes_bg(slot)
                         if len(self._ax_cache) >= self.AX_CACHE_MAX:
                             self._ax_cache.pop(next(iter(self._ax_cache)))
                         self._ax_cache[key] = reg
                     self.canvas.restore_region(reg)
                 self._bg = self.canvas.copy_from_bbox(self.fig.bbox)
-        for ch in IMU_CH_KEYS:
-            xx, yy = pairs[ch]
-            self.lines[ch].set_data(xx, yy)
-            self.axes[ch].draw_artist(self.lines[ch])
-            xx, yy = pairs2[ch]
-            self.lines2[ch].set_data(xx, yy)
-            self.axes[ch].draw_artist(self.lines2[ch])
+        for key in self.cells:
+            xx, yy = pairs[key]
+            self.lines[key].set_data(xx, yy)
+            self.axes[key].draw_artist(self.lines[key])
         self.canvas.blit(self.fig.bbox)
         # 文字（标题 / 读数）按固定间隔刷新：每帧改 12 个 Tk Label 会额外花
         # 7 ms 左右，而且人眼也不需要 20 fps 的 min/max 数字。
         if now - self._lbl_t >= self.LABEL_MS / 1000.0:
             self._lbl_t = now
-            for ch in IMU_CH_KEYS:
-                self._title_lbls[ch].config(text=titles[ch])
-            for ch in IMU_CH_KEYS:
-                unit = "g" if ch[0] == "a" else "°/s"
-                if last[ch] is not None:
-                    self.readout[ch].set("%+.3f %s" % (last[ch], unit))
+            for slot in self._slots:
+                lb = self._title_lbls.get(slot["key"])
+                if lb is not None:
+                    lb.config(text=titles.get(slot["key"], ""))
+            for key in self.cells:
+                unit = "g" if key[0][0] == "a" else "°/s"
+                if last.get(key) is not None:
+                    self.readout[key].set("%+.3f %s" % (last[key], unit))
         self._drawn_rev = self._rev
         self._draw_ms = (time.perf_counter() - t_start) * 1000.0
 
@@ -1017,11 +1299,16 @@ class ImuLivePanel(tk.Frame):
         else:
             self.stat_run.set("帧率 %.1f Hz（设定 ODR %d Hz）"
                               % (self.rate_hz, self.odr.get()))
+        # 重建布局 / 视图期间主线程占住 GIL，采集线程会被饿住而丢帧——这是主动
+        # 操作造成的，不是传输质量问题，单独显示，别混进「丢帧」里吓人。
+        rb = (" · 重建丢 %d" % self._drops_rebuild
+              if self._drops_rebuild else "")
         if self.total[1]:
-            self.stat_pkt.set("IMU1 %d 帧 · IMU2 %d 帧 · 丢帧 %d"
-                              % (self.total[0], self.total[1], self.drops))
+            self.stat_pkt.set("通道一 %d 帧 · 通道二 %d 帧 · 丢帧 %d%s"
+                              % (self.total[0], self.total[1], self.drops, rb))
         else:
-            self.stat_pkt.set("累计 %d 帧 · 丢帧 %d" % (self.total[0], self.drops))
+            self.stat_pkt.set("累计 %d 帧 · 丢帧 %d%s"
+                              % (self.total[0], self.drops, rb))
         if self.recording and self._csv_path:
             saved = " · 存 %s（%d 行）" % (os.path.basename(self._csv_path),
                                           self._csv_rows)
@@ -1155,6 +1442,8 @@ class ImuLivePanel(tk.Frame):
     def _begin(self, mode):
         """数据源已就绪（串口句柄已开、量程已核对），在主线程里真正开跑。"""
         self.collecting = True
+        # 串口刚停流问过量程，第一批的序号断档是这次停流造成的，不算丢帧
+        self._skip_first_drops = (mode == "USB 串口")
         try:
             if mode == "Wi-Fi UDP":
                 self.source = ImuUdpSource(self.udp_port.get(), self._sink)
@@ -1241,13 +1530,15 @@ class ImuLivePanel(tk.Frame):
             self.total = [0, 0]
             self._rev += 1              # 强制下一次重画
             self.drops = 0
+            self._drops_rebuild = 0
+            self._skip_first_drops = False
+            self._rebuilding = False
             self.bad_crc = 0
             self._last_rx = 0.0
-        for k in IMU_CH_KEYS:
-            self.readout[k].set("--")
-            self._title_lbls[k].config(text=IMU_TITLES[k])
+        for key in self.cells:
+            self.readout[key].set("--")
         self._lbl_t = 0.0
-        self._reset_axes()              # 按当前视图重置坐标轴 + 作废底图
+        self._reset_axes()              # 按当前视图/布局重置坐标轴 + 作废底图
 
     def _open_csv(self, path):
         """打开 CSV 并写表头。返回是否成功。"""

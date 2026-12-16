@@ -232,19 +232,132 @@ def main():
             p._sink([(i & 0xFFFF, int(ts[i]), acc[i], (0, 0, 0), 0, 0)
                      for i in range(n)], 0)
             p._redraw()
-            assert p.axes["ax"].get_xlim()[1] == 0.0        # 波形：横轴到 0
+            assert p.axes[("ax", 0)].get_xlim()[1] == 0.0   # 波形：横轴到 0
             p._set_view("频谱")
             p._redraw()
-            x, y = p.lines["ax"].get_data()
+            x, y = p.lines[("ax", 0)].get_data()
             assert x.size, "频谱没画出曲线"
             j = int(np.argmax(y))
             assert abs(float(x[j]) - 50.0) < 2.0, float(x[j])
-            assert p.axes["ax"].get_ylim()[0] == 0.0        # 幅值从 0 起
+            assert p.axes[("ax", 0)].get_ylim()[0] == 0.0   # 幅值从 0 起
             p._set_view("波形")
             p._redraw()
-            assert p.axes["ax"].get_xlim()[1] == 0.0        # 切回来要恢复
+            assert p.axes[("ax", 0)].get_xlim()[1] == 0.0   # 切回来要恢复
             p.shutdown()
             return "主峰 %.1f Hz，幅值 %.3f g" % (float(x[j]), float(y[j]))
+        finally:
+            r.destroy()
+
+    def _dual_layout():
+        """双 IMU 布局：分屏 12 格 / 叠加 6 格，切换后曲线和标题都得跟着换。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 2048
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            frames = []
+            for i in range(n):
+                frames.append((i & 0xFFFF, int(ts[i]),
+                               (int(1000 * np.sin(2 * np.pi * 50 * i / rate)), 0, 0),
+                               (0, 0, 0), 0, 0))
+                frames.append((i & 0xFFFF, int(ts[i]),
+                               (int(500 * np.sin(2 * np.pi * 120 * i / rate)), 0, 0),
+                               (0, 0, 0), 0, 1))
+            p._sink(frames, 0)
+            p._redraw()
+
+            # 分屏：6 通道 × 2 颗 = 12 格，同通道两格左右相邻
+            assert len(p._slots) == 12, len(p._slots)
+            assert len(p.cells) == 12, len(p.cells)
+            a0 = p.axes[("ax", 0)].get_position()
+            a1 = p.axes[("ax", 1)].get_position()
+            assert abs(a0.y0 - a1.y0) < 1e-6, "同通道两格没排在同一行"
+            assert a1.x0 > a0.x0, "通道一没在左、通道二没在右"
+            t0 = p._title_lbls[("ax", 0)].cget("text")
+            t1 = p._title_lbls[("ax", 1)].cget("text")
+            assert "通道一" in t0 and "通道二" not in t0, t0
+            assert "通道二" in t1 and "通道一" not in t1, t1
+
+            # 叠加：6 格，每格两条线，标题两行
+            p.layout_mode.set("叠加")
+            p._on_layout()
+            assert len(p._slots) == 6, len(p._slots)
+            assert len(p.cells) == 12, len(p.cells)
+            p._redraw()
+            assert p.axes[("ax", 0)] is p.axes[("ax", 1)], "叠加时两颗没共用一格"
+            tt = p._title_lbls[("ax", (0, 1))].cget("text")
+            assert "通道一" in tt and "通道二" in tt and "\n" in tt, tt
+            # 两颗的线色必须不同（颜色表示「哪颗」）
+            assert (p.lines[("ax", 0)].get_color()
+                    != p.lines[("ax", 1)].get_color())
+
+            p.layout_mode.set("分屏")
+            p._on_layout()
+            assert len(p._slots) == 12, len(p._slots)
+            p.shutdown()
+            return "分屏 12 格 / 叠加 6 格，标题与配色都对"
+        finally:
+            r.destroy()
+
+    def _filters():
+        """通道 / 轴过滤：格子数要跟着变，全不勾按全选处理。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 1024
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            p._sink([(i & 0xFFFF, int(ts[i]), (100, 0, 0), (0, 0, 0), 0, 0)
+                     for i in range(n)], 0)
+            p._redraw()
+
+            p.sensor_sel.set("通道一")
+            p._on_layout()
+            assert len(p.cells) == 6, len(p.cells)
+            assert all(k[1] == 0 for k in p.cells), p.cells
+            p._redraw()
+
+            p.sensor_sel.set("全部")
+            for ch in ("ay", "az", "gx", "gy", "gz"):
+                p.axis_vars[ch].set(False)
+            p._on_axis_menu()
+            assert [k[0] for k in p.cells] == ["ax", "ax"], p.cells
+            assert "AX" in p._axis_btn_text(), p._axis_btn_text()
+            p._redraw()                          # 单轴也要能画出来
+
+            for v in p.axis_vars.values():
+                v.set(False)                      # 一个都不勾
+            p._on_axis_menu()
+            assert len(p.cells) == 12, len(p.cells)   # 退回全选，不留空图
+            p._axes_all()
+            assert len(p.cells) == 12, len(p.cells)
+            p.shutdown()
+            return "单通道 6 格 / 单轴 2 格 / 全不勾退回 12 格"
+        finally:
+            r.destroy()
+
+    def _single_sensor_fallback():
+        """只接了一颗：通道二的格子要留着，标题标「（未接）」，不能让布局跳变。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 1024
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            p._sink([(i & 0xFFFF, int(ts[i]), (100, 0, 0), (0, 0, 0), 0, 0)
+                     for i in range(n)], 0)
+            p._redraw()
+            assert len(p._slots) == 12, len(p._slots)
+            t1 = p._title_lbls[("ax", 1)].cget("text")
+            assert "未接" in t1, t1
+            x, y = p.lines[("ax", 1)].get_data()
+            assert x.size == 0, "没接的传感器不该有曲线"
+            p.shutdown()
+            return "通道二标「未接」，格子保留"
         finally:
             r.destroy()
 
@@ -301,6 +414,9 @@ def main():
         return "心跳 %d 次，主线程仍能拿到写锁" % len(link.writes)
 
     check("频谱视图", _spectrum_view)
+    check("双 IMU 布局", _dual_layout)
+    check("通道/轴过滤", _filters)
+    check("单颗降级", _single_sensor_fallback)
     check("上位机心跳", _heartbeat)
     check("心跳不死锁", _heartbeat_no_deadlock)
 
