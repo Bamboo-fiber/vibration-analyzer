@@ -5,6 +5,7 @@
 """
 
 import os
+import queue
 import re
 import subprocess
 import threading
@@ -17,9 +18,15 @@ from analyzer.imu.device import (
     IMU_ODR_STEPS, IMU_PROJECT_DEFAULT, ImuSdkConfig, imu_usbipd, imu_usbipd_busid,
 )
 from analyzer.imu.net import imu_list_ports, imu_local_ipv4_async
-from analyzer.imu.sources import imu_open_serial
+from analyzer.imu.sources import ImuHeartbeat, imu_open_serial
 
 __all__ = ["ImuDevicePanel"]
+
+
+# 固件回显的匹配式：命中就提前收工，不用每条命令都白等满超时。
+_CFG_RE = re.compile(rb"CFG\s+odr=(\d+)\s+accfs=(\d+)\s+gyrfs=(\d+)")
+_WIFI_RE = re.compile(rb"WIFI\s+en=(\d+)\s+ssid=(\S*)\s+ip=(\S*)\s+"
+                      rb"port=(\d+)\s+batch=(\d+)\s+conn=(\d+)")
 
 
 class ImuDevicePanel(tk.Frame):
@@ -30,9 +37,16 @@ class ImuDevicePanel(tk.Frame):
         self.viewer = viewer
         self.project = tk.StringVar(value=IMU_PROJECT_DEFAULT)
         self.link = None
+        self.hb = None          # 心跳线程：连着设备时每秒 ping 一次
+        # 后台任务队列：usbipd 子进程、枚举串口、读串口回显都可能阻塞几百毫秒
+        # 到十几秒，放在 tkinter 主线程里界面就是「未响应」。统一丢给工作线程，
+        # 结果回队列，由 _poll_bg 在主线程里取出来再动控件。
+        self._bgq = queue.Queue()
+        self._busy = 0          # 还没回来的后台任务数
         self._build()
         self._load_config(silent=True)
         self._scan_ports()
+        self._poll_job = self.after(30, self._poll_bg)
 
     def _build(self):
         top = ttk.Frame(self, padding=(10, 8, 10, 2))
@@ -183,35 +197,145 @@ class ImuDevicePanel(tk.Frame):
 
     # ---------------- 在线配置（免烧写） ----------------
 
+    # ---------------- 后台任务（别让界面卡在子进程 / 串口上） ----------------
+
+    def _bg(self, work, done=None):
+        """在后台线程跑 work()（允许阻塞），结果回主线程交给 done(result, error)。
+
+        work 里**绝对不能碰 tkinter 控件**；done 在主线程跑，可以放心改界面。
+        """
+        self._busy += 1
+
+        def runner():
+            try:
+                res, err = work(), None
+            except Exception as e:                      # noqa: BLE001
+                res, err = None, e
+            try:
+                self._bgq.put((done, res, err))
+            except Exception:                           # noqa: BLE001
+                pass
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    def _poll_bg(self):
+        """把后台结果搬回主线程。30 ms 一趟，空闲时几乎不占 CPU。"""
+        try:
+            while True:
+                item = self._bgq.get_nowait()
+                if item[0] == "log":
+                    self._write_log(item[1])
+                    continue
+                done, res, err = item
+                self._busy = max(0, self._busy - 1)
+                if done is None:
+                    continue
+                try:
+                    done(res, err)
+                except Exception as e:                  # noqa: BLE001
+                    self._write_log("[后台任务] %s" % e)
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return
+        try:
+            self._poll_job = self.after(30, self._poll_bg)
+        except tk.TclError:
+            pass
+
     def _scan_ports(self):
-        ports = imu_list_ports()
-        self.cb_port.configure(values=tuple(ports))
-        if ports and not self.cb_port.get():
-            self.cb_port.set(ports[0])
+        def work():
+            return imu_list_ports()
+
+        def done(ports, err):
+            if err is not None or not ports:
+                return
+            self.cb_port.configure(values=tuple(ports))
+            if not self.cb_port.get():
+                self.cb_port.set(ports[0])
+
+        self._bg(work, done)
 
     def _live_busy(self):
-        """实时采集页是否正占着串口。"""
+        """实时采集页是否正占着串口（含正在连接 / 正在收尾）。"""
         live = getattr(self.viewer, "imu_live", None)
-        return bool(live is not None and live.collecting
-                    and live.transport.get() == "USB 串口")
+        if live is None:
+            return False
+        busy = getattr(live, "busy", None)
+        if busy is not None:
+            return bool(busy)
+        return bool(live.collecting and live.transport.get() == "USB 串口")
 
-    def _read_text(self, timeout=1.2):
-        """攒一段回显。串口是流，可能混着二进制，直接按字节收。"""
-        if self.link is None:
+    @staticmethod
+    def _drain(link, budget=0.4):
+        """把驱动缓冲里积压的二进制流读空（最多 budget 秒）。
+
+        原来只 read(65536) 一次就认为干净了，但驱动缓冲有 1 MB，双 IMU 全速时
+        里面能堆几十 KB——接着读文本回显时会把这些二进制当文本扫一遍。
+        """
+        end = time.time() + budget
+        while time.time() < end:
+            try:
+                if not link.read(65536):
+                    return
+            except Exception:                           # noqa: BLE001
+                return
+
+    @staticmethod
+    def _read_text(link, timeout=1.2, until=None, grace=0.15):
+        """攒一段回显。串口是流，可能混着二进制，直接按字节收。
+
+        until 给了正则就在命中后提前收工（再多读 grace 秒等后续行），省得每条
+        命令都白等满 timeout。可以在后台线程里调用。
+        """
+        if link is None:
             return b""
         buf = bytearray()
         end = time.time() + timeout
+        hit = False
         while time.time() < end:
-            chunk = self.link.read(4096)
+            chunk = link.read(4096)
             if not chunk:
                 time.sleep(0.02)
                 continue
             buf.extend(chunk)
+            if until is not None and not hit and until.search(bytes(buf)):
+                hit = True
+                end = min(end, time.time() + grace)
         return bytes(buf)
+
+    def _run_cmd(self, send, done, timeout=1.2, until=None, grace=0.15):
+        """发命令 → 等回显 → 回主线程交给 done(data, error)。
+
+        send 是 bytes（单条）或 bytes 列表（顺序下发，命令间留 0.15 s）。
+        整段在后台线程里跑，主线程只负责最后的界面更新。
+        """
+        link = self.link
+        if link is None:
+            messagebox.showwarning("在线配置", "请先点「连接设备」", parent=self)
+            return
+        if self._busy:
+            self._log("[在线] 上一条命令还没返回，先等一下")
+            return
+        parts = [send] if isinstance(send, (bytes, str)) else list(send)
+
+        def work():
+            for i, part in enumerate(parts):
+                if i:
+                    time.sleep(0.15)
+                link.write(part)
+            return self._read_text(link, timeout, until, grace)
+
+        def wrapped(data, err):
+            if self.link is not link:      # 等回显期间断开过，结果作废
+                return
+            done(data, err)
+
+        self._bg(work, wrapped)
 
     @staticmethod
     def _parse_cfg_line(data):
-        m = re.search(rb"CFG\s+odr=(\d+)\s+accfs=(\d+)\s+gyrfs=(\d+)", data)
+        m = _CFG_RE.search(data)
         if not m:
             return None
         return int(m.group(1)), int(m.group(2)), int(m.group(3))
@@ -229,51 +353,100 @@ class ImuDevicePanel(tk.Frame):
                 "「实时采集」页正在用串口采集。\n"
                 "请先回那一页点「停止采集」，再回来连接。", parent=self)
             return
-        # 板子若被 WSL 占用，Windows 侧打不开 COM 口，先还回来
-        busid = imu_usbipd_busid() if os.name == "nt" else None
-        if busid:
-            imu_usbipd("detach", busid, log=self._log)
-            time.sleep(0.6)
-        try:
-            self.link = imu_open_serial(port, 921600)
-        except Exception as e:                          # noqa: BLE001
-            self.link = None
-            messagebox.showerror(
-                "连接失败",
-                "打不开 %s：%s\n\n若板子被 WSL 占用，先在命令行执行\n"
-                "usbipd detach --busid <BUSID>" % (port, e), parent=self)
+        if self._busy:
+            self._log("[在线] 上一条命令还没返回，先等一下")
             return
-        # 配置期间要读纯文本回显，先把二进制流停掉
-        try:
-            self.link.write(b"stream usb off\r\n")
-            time.sleep(0.2)
-            self.link.read(65536)       # 丢掉停流前已经进缓冲的数据
-        except Exception:                               # noqa: BLE001
-            pass
         self.btn_conn.configure(state="disabled")
-        self.btn_disc.configure(state="normal")
-        self.cb_port.configure(state="disabled")
-        self.lbl_dev.configure(text="已连接 %s" % port, foreground="#1a6b2f")
-        self._query_cfg()
+        self.lbl_dev.configure(text="正在连接 %s …" % port, foreground="#666")
+
+        def work():
+            # 板子若被 WSL 占用，Windows 侧打不开 COM 口，先还回来
+            busid = imu_usbipd_busid() if os.name == "nt" else None
+            if busid:
+                imu_usbipd("detach", busid, log=self._log, timeout=8)
+                time.sleep(0.4)
+            link = imu_open_serial(port, 921600)
+            # 配置期间要读纯文本回显，先把二进制流停掉并把积压读空
+            try:
+                link.write(b"stream usb off\r\n")
+                time.sleep(0.2)
+                self._drain(link)
+            except Exception:                           # noqa: BLE001
+                pass
+            return link
+
+        def done(link, err):
+            if err is not None or link is None:
+                self.btn_conn.configure(state="normal")
+                self.lbl_dev.configure(text="未连接", foreground="#666")
+                messagebox.showerror(
+                    "连接失败",
+                    "打不开 %s：%s\n\n若板子被 WSL 占用，先在命令行执行\n"
+                    "usbipd detach --busid <BUSID>" % (port, err), parent=self)
+                return
+            self.link = link
+            # 连上就开始报活：固件屏幕上的 HOST LINKED 靠这个心跳（见 ImuHeartbeat）
+            self._start_heartbeat()
+            self.btn_disc.configure(state="normal")
+            self.cb_port.configure(state="disabled")
+            self.lbl_dev.configure(text="已连接 %s" % port, foreground="#1a6b2f")
+            self._query_cfg()
+
+        self._bg(work, done)
+
+    def _start_heartbeat(self):
+        if self.link is None:
+            return
+        self._stop_heartbeat()
+        try:
+            self.hb = ImuHeartbeat(self.link)
+            self.hb.start()
+        except Exception as e:                          # noqa: BLE001
+            self.hb = None
+            self._log("[心跳] 启动失败：%s" % e)
+
+    def _stop_heartbeat(self):
+        hb = self.hb
+        self.hb = None
+        if hb is not None:
+            hb.stop()
+            try:
+                hb.join(0.6)
+            except Exception:                           # noqa: BLE001
+                pass
 
     def _disconnect(self):
-        if self.link is not None:
-            try:
-                self.link.write(b"stream usb on\r\n")    # 把数据流还回去
-                time.sleep(0.15)
-            except Exception:                           # noqa: BLE001
-                pass
-            try:
-                self.link.close()
-            except Exception:                           # noqa: BLE001
-                pass
-            self.link = None
+        link, hb = self.link, self.hb
+        self.link = None
+        self.hb = None
+        # 界面立刻回位；停心跳要 join、还数据流要等 0.15 s，都丢后台
         self.btn_conn.configure(state="normal")
         self.btn_disc.configure(state="disabled")
         self.cb_port.configure(state="readonly")
         self.lbl_dev.configure(text="未连接", foreground="#666")
         self.lbl_fw.configure(text="")
         self.lbl_live.configure(text="")
+
+        def work():
+            # 先停心跳再关口：否则线程会往已经关掉的句柄上写
+            if hb is not None:
+                hb.stop()
+                try:
+                    hb.join(0.6)
+                except Exception:                       # noqa: BLE001
+                    pass
+            if link is not None:
+                try:
+                    link.write(b"stream usb on\r\n")     # 把数据流还回去
+                    time.sleep(0.15)
+                except Exception:                       # noqa: BLE001
+                    pass
+                try:
+                    link.close()
+                except Exception:                       # noqa: BLE001
+                    pass
+
+        self._bg(work, None)
 
     @staticmethod
     def _parse_ver_line(data):
@@ -310,15 +483,16 @@ class ImuDevicePanel(tk.Frame):
         self._log("[在线] 设备固件 v%s 构建 %s" % (fw, build))
 
     def _query_cfg(self):
-        if self.link is None:
-            messagebox.showwarning("在线配置", "请先点「连接设备」", parent=self)
-            return
-        try:
-            self.link.write(b"cfg\r\n")
-        except Exception as e:                          # noqa: BLE001
-            messagebox.showerror("读取失败", str(e), parent=self)
-            return
-        data = self._read_text(1.2)
+        def done(data, err):
+            if err is not None:
+                messagebox.showerror("读取失败", str(err), parent=self)
+                return
+            self._apply_cfg(data)
+
+        # cfg 回显后面还紧跟一行 WIFI，命中 CFG 后再多等一会儿
+        self._run_cmd(b"cfg\r\n", done, 1.2, until=_CFG_RE, grace=0.35)
+
+    def _apply_cfg(self, data):
         self._show_fw_version(data)     # 顺带回读固件版本并显示
         parsed = self._parse_cfg_line(data)
         if parsed is None:
@@ -369,19 +543,20 @@ class ImuDevicePanel(tk.Frame):
                 "104 / 208 / 416 / 833 / 1666 / 3332 / 6664 Hz", parent=self)
             return
         cmd = "cfg set %d %d %d\r\n" % (odr, afs, gfs)
-        try:
-            self.link.write(cmd.encode("ascii"))
-        except Exception as e:                          # noqa: BLE001
-            messagebox.showerror("下发失败", str(e), parent=self)
-            return
-        data = self._read_text(1.5)
-        if b"ERR" in data:
-            self.lbl_live.configure(text="设备拒绝了这组参数",
-                                    foreground="#b3261e")
-            self._log("[在线] 下发被拒：%r" % data[-300:])
-            return
-        self._log("[在线] 已下发 %s" % cmd.strip())
-        self._query_cfg()          # 以设备回读为准，不信本地状态
+
+        def done(data, err):
+            if err is not None:
+                messagebox.showerror("下发失败", str(err), parent=self)
+                return
+            if b"ERR" in data:
+                self.lbl_live.configure(text="设备拒绝了这组参数",
+                                        foreground="#b3261e")
+                self._log("[在线] 下发被拒：%r" % data[-300:])
+                return
+            self._log("[在线] 已下发 %s" % cmd.strip())
+            self._query_cfg()          # 以设备回读为准，不信本地状态
+
+        self._run_cmd(cmd.encode("ascii"), done, 1.5, until=_CFG_RE, grace=0.35)
 
     def _push_all(self):
         """一个按钮下发全部：采样率/量程 + Wi-Fi 六项，全程免烧写。"""
@@ -431,33 +606,32 @@ class ImuDevicePanel(tk.Frame):
         cfg_cmd = "cfg set %d %d %d" % (odr, afs, gfs)
         wifi_cmd = "wifi set %s|%s|%s|%d|%d|%d" % (
             ssid, pw, ip, tport, batch, en)
-        try:
-            self.link.write((cfg_cmd + "\r\n").encode("ascii"))
-            time.sleep(0.15)
-            self.link.write((wifi_cmd + "\r\n").encode("utf-8"))
-        except Exception as e:                          # noqa: BLE001
-            messagebox.showerror("下发失败", str(e), parent=self)
-            return
-        data = self._read_text(2.0)
-        if b"ERR" in data:
-            messagebox.showerror(
-                "下发失败",
-                "设备拒绝了参数（固件可能还是旧版，需先烧写新版）：\n%s"
-                % data[-400:].decode("utf-8", "replace"), parent=self)
-            self._log("[在线] 下发被拒：%r" % data[-400:])
-            return
-        self._log("[在线] 已一次下发 ODR=%d accfs=%d gyrfs=%d + Wi-Fi 六项"
-                  % (odr, afs, gfs))
-        self._query_cfg()          # 以设备回读为准，并回填 Wi-Fi 表单
+
+        def done(data, err):
+            if err is not None:
+                messagebox.showerror("下发失败", str(err), parent=self)
+                return
+            if b"ERR" in data:
+                messagebox.showerror(
+                    "下发失败",
+                    "设备拒绝了参数（固件可能还是旧版，需先烧写新版）：\n%s"
+                    % data[-400:].decode("utf-8", "replace"), parent=self)
+                self._log("[在线] 下发被拒：%r" % data[-400:])
+                return
+            self._log("[在线] 已一次下发 ODR=%d accfs=%d gyrfs=%d + Wi-Fi 六项"
+                      % (odr, afs, gfs))
+            self._query_cfg()          # 以设备回读为准，并回填 Wi-Fi 表单
+
+        self._run_cmd([(cfg_cmd + "\r\n").encode("ascii"),
+                       (wifi_cmd + "\r\n").encode("utf-8")],
+                      done, 2.0, until=_WIFI_RE, grace=0.2)
 
     # ---------------- Wi-Fi 在线配置（免烧写） ----------------
 
     @staticmethod
     def _parse_wifi_line(data):
         """解析固件的 WIFI 回显行，返回 dict 或 None。"""
-        m = re.search(
-            rb"WIFI\s+en=(\d+)\s+ssid=(\S*)\s+ip=(\S*)\s+port=(\d+)\s+"
-            rb"batch=(\d+)\s+conn=(\d+)", data)
+        m = _WIFI_RE.search(data)
         if not m:
             return None
         return {
@@ -474,20 +648,25 @@ class ImuDevicePanel(tk.Frame):
             messagebox.showwarning("Wi-Fi 在线配置", "请先在「在线配置」区点「连接设备」",
                                    parent=self)
             return
-        try:
-            self.link.write(b"wifi\r\n")
-        except Exception as e:                          # noqa: BLE001
-            messagebox.showerror("读取失败", str(e), parent=self)
-            return
-        data = self._read_text(1.2)
-        cfg = self._parse_wifi_line(data)
-        if cfg is None:
-            messagebox.showwarning(
-                "Wi-Fi 在线配置",
-                "没读到 Wi-Fi 配置——固件可能还是旧版（没有 wifi 命令）。\n"
-                "需要先重新编译烧录一次新版固件（根目录运行 .\\scripts\\idf.ps1 flash）。", parent=self)
-            self._log("[Wi-Fi] wifi 无响应：%r" % data[-200:])
-            return
+
+        def done(data, err):
+            if err is not None:
+                messagebox.showerror("读取失败", str(err), parent=self)
+                return
+            cfg = self._parse_wifi_line(data)
+            if cfg is None:
+                messagebox.showwarning(
+                    "Wi-Fi 在线配置",
+                    "没读到 Wi-Fi 配置——固件可能还是旧版（没有 wifi 命令）。\n"
+                    "需要先重新编译烧录一次新版固件（根目录运行 .\\scripts\\idf.ps1 flash）。",
+                    parent=self)
+                self._log("[Wi-Fi] wifi 无响应：%r" % data[-200:])
+                return
+            self._apply_wifi(cfg)
+
+        self._run_cmd(b"wifi\r\n", done, 1.2, until=_WIFI_RE, grace=0.1)
+
+    def _apply_wifi(self, cfg):
         self.var_wifi.set(bool(cfg["en"]))
         for w, val in ((self.sp_ssid, cfg["ssid"]), (self.sp_ip, cfg["ip"])):
             w.delete(0, "end")
@@ -530,19 +709,22 @@ class ImuDevicePanel(tk.Frame):
         # Wi-Fi 处于 connecting 反复 set_config 触发 ESP_ERR_WIFI_STATE。
         payload = "%s|%s|%s|%d|%d|%d" % (ssid, pw, ip, tport, batch, en)
         cmd = "wifi set " + payload
-        try:
-            self.link.write((cmd + "\r\n").encode("utf-8"))
-        except Exception as e:                          # noqa: BLE001
-            messagebox.showerror("下发失败", str(e), parent=self)
-            return
-        data = self._read_text(1.5)
-        if b"ERR" in data:
-            messagebox.showerror("Wi-Fi 下发失败", "设备拒绝了参数：\n%s"
-                                 % data[-300:].decode("utf-8", "replace"), parent=self)
-            self._log("[Wi-Fi] 下发被拒：%r" % data[-300:])
-            return
-        self._log("[Wi-Fi] 已一次下发 6 项参数（立即生效并存入 NVS）")
-        self._query_wifi()          # 以设备回读为准
+
+        def done(data, err):
+            if err is not None:
+                messagebox.showerror("下发失败", str(err), parent=self)
+                return
+            if b"ERR" in data:
+                messagebox.showerror(
+                    "Wi-Fi 下发失败", "设备拒绝了参数：\n%s"
+                    % data[-300:].decode("utf-8", "replace"), parent=self)
+                self._log("[Wi-Fi] 下发被拒：%r" % data[-300:])
+                return
+            self._log("[Wi-Fi] 已一次下发 6 项参数（立即生效并存入 NVS）")
+            self._query_wifi()          # 以设备回读为准
+
+        self._run_cmd((cmd + "\r\n").encode("utf-8"), done, 1.5,
+                      until=_WIFI_RE, grace=0.1)
 
     # ---------------- 配置读写 ----------------
 
@@ -713,6 +895,14 @@ class ImuDevicePanel(tk.Frame):
     # ---------------- 日志 ----------------
 
     def _log(self, s):
+        """写日志。usbipd 的 log 回调是在后台线程里被调用的，所以统一走队列，
+        由 _poll_bg 搬回主线程再插进 Text 控件。"""
+        try:
+            self._bgq.put(("log", str(s).rstrip()))
+        except Exception:                               # noqa: BLE001
+            pass
+
+    def _write_log(self, s):
         try:
             self.log_txt.insert("end", str(s).rstrip() + "\n")
             self.log_txt.see("end")
