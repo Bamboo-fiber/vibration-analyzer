@@ -114,6 +114,62 @@ def main():
                np.concatenate([np.full(62, 2100.0), [2101.0, 3500.0]]))
     check("识别出台阶", lambda: bool(sg["ok"]) and "ok")
 
+    print("[3b] 双 IMU 流解析")
+    import struct
+    from analyzer.imu.protocol import (imu_parse_stream, IMU_USB_MAGIC,
+                                       IMU_USB_MAGIC2)
+
+    def _pkt(magic, count, t0, period, seed):
+        b = bytearray(magic) + struct.pack("<HQI", count, t0, period)
+        for i in range(count):
+            b += struct.pack("<6h", seed + i, 0, 0, 10 + i, 0, 0)
+        return bytes(b)
+
+    def _dual_stream():
+        """两颗交替发包 + 一个被切断的包，验证分流、独立序号和尾部保留。"""
+        buf = bytearray()
+        buf += _pkt(IMU_USB_MAGIC, 5, 1000000, 2403, 100)
+        buf += _pkt(IMU_USB_MAGIC2, 4, 1000000, 2403, 900)
+        buf += _pkt(IMU_USB_MAGIC, 5, 1000000 + 5 * 2403, 2403, 200)
+        buf += _pkt(IMU_USB_MAGIC2, 4, 1000000 + 4 * 2403, 2403, 950)
+        buf += _pkt(IMU_USB_MAGIC2, 4, 1000000 + 8 * 2403, 2403, 990)[:20]
+        state = {}
+        frames, rest, seq, drops = imu_parse_stream(buf, 0, state)
+        s0 = [f for f in frames if f[5] == 0]
+        s1 = [f for f in frames if f[5] == 1]
+        assert len(s0) == 10 and len(s1) == 8, (len(s0), len(s1))
+        assert [f[0] for f in s0] == list(range(10))        # 各自连续编号
+        assert [f[0] for f in s1] == list(range(8))
+        assert drops == 0 and len(rest) == 20               # 半个包留在尾部
+        # 补全后接着解：第二颗序号必须从 8 接着走，不能重编
+        rest = bytearray(rest) + _pkt(IMU_USB_MAGIC2, 4,
+                                      1000000 + 8 * 2403, 2403, 990)[20:]
+        f2, rest2, seq, d2 = imu_parse_stream(rest, seq, state)
+        assert [f[0] for f in f2 if f[5] == 1] == [8, 9, 10, 11]
+        assert d2 == 0 and not rest2
+        return "IMU1 10 帧 / IMU2 8+4 帧，序号各自连续"
+
+    def _legacy_stream():
+        """只有 A5 5A 的旧固件：必须照常解析，且全部归到第一颗。"""
+        frames, _r, _s, _d = imu_parse_stream(
+            _pkt(IMU_USB_MAGIC, 3, 0, 2403, 1), 7, {})
+        assert len(frames) == 3 and all(f[5] == 0 for f in frames)
+        assert [f[0] for f in frames] == [7, 8, 9]
+        return "旧固件单颗兼容"
+
+    def _gap_drops():
+        """第二颗时间戳断档：丢帧只算在第二颗头上。"""
+        state, seq = {}, 0
+        imu_parse_stream(_pkt(IMU_USB_MAGIC2, 4, 0, 2403, 1), seq, state)
+        _f, _r, seq, drops = imu_parse_stream(
+            _pkt(IMU_USB_MAGIC2, 4, 20 * 2403, 2403, 2), seq, state)
+        assert drops == 16, drops     # 20 - 4 = 16 个周期的断档
+        return "断档丢帧 %d" % drops
+
+    check("双路分流 + 独立序号", _dual_stream)
+    check("旧固件兼容", _legacy_stream)
+    check("丢帧按颗统计", _gap_drops)
+
     print("[4] 开窗口并逐页签出图")
     root = tk.Tk()
     root.withdraw()
@@ -157,6 +213,212 @@ def main():
 
     win.destroy()
     root.destroy()
+
+    print("[6] 实时页：频谱视图 + 心跳")
+    from analyzer.extras.live import ImuLivePanel
+    from analyzer.imu.sources import ImuHeartbeat
+
+    def _spectrum_view():
+        """灌一段 50 Hz 正弦，切到频谱视图：主峰必须落在 50 Hz 附近。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 4096
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            acc = [(int(1000 * np.sin(2 * np.pi * 50 * i / rate)), 0, 0)
+                   for i in range(n)]
+            p._sink([(i & 0xFFFF, int(ts[i]), acc[i], (0, 0, 0), 0, 0)
+                     for i in range(n)], 0)
+            p._redraw()
+            assert p.axes[("ax", 0)].get_xlim()[1] == 0.0   # 波形：横轴到 0
+            p._set_view("频谱")
+            p._redraw()
+            x, y = p.lines[("ax", 0)].get_data()
+            assert x.size, "频谱没画出曲线"
+            j = int(np.argmax(y))
+            assert abs(float(x[j]) - 50.0) < 2.0, float(x[j])
+            assert p.axes[("ax", 0)].get_ylim()[0] == 0.0   # 幅值从 0 起
+            p._set_view("波形")
+            p._redraw()
+            assert p.axes[("ax", 0)].get_xlim()[1] == 0.0   # 切回来要恢复
+            p.shutdown()
+            return "主峰 %.1f Hz，幅值 %.3f g" % (float(x[j]), float(y[j]))
+        finally:
+            r.destroy()
+
+    def _dual_layout():
+        """双 IMU 布局：分屏 12 格 / 叠加 6 格，切换后曲线和标题都得跟着换。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 2048
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            frames = []
+            for i in range(n):
+                frames.append((i & 0xFFFF, int(ts[i]),
+                               (int(1000 * np.sin(2 * np.pi * 50 * i / rate)), 0, 0),
+                               (0, 0, 0), 0, 0))
+                frames.append((i & 0xFFFF, int(ts[i]),
+                               (int(500 * np.sin(2 * np.pi * 120 * i / rate)), 0, 0),
+                               (0, 0, 0), 0, 1))
+            p._sink(frames, 0)
+            p._redraw()
+
+            # 分屏：6 通道 × 2 颗 = 12 格，同通道两格左右相邻
+            assert len(p._slots) == 12, len(p._slots)
+            assert len(p.cells) == 12, len(p.cells)
+            a0 = p.axes[("ax", 0)].get_position()
+            a1 = p.axes[("ax", 1)].get_position()
+            assert abs(a0.y0 - a1.y0) < 1e-6, "同通道两格没排在同一行"
+            assert a1.x0 > a0.x0, "通道一没在左、通道二没在右"
+            t0 = p._title_lbls[("ax", 0)].cget("text")
+            t1 = p._title_lbls[("ax", 1)].cget("text")
+            assert "通道一" in t0 and "通道二" not in t0, t0
+            assert "通道二" in t1 and "通道一" not in t1, t1
+
+            # 叠加：6 格，每格两条线，标题两行
+            p.layout_mode.set("叠加")
+            p._on_layout()
+            assert len(p._slots) == 6, len(p._slots)
+            assert len(p.cells) == 12, len(p.cells)
+            p._redraw()
+            assert p.axes[("ax", 0)] is p.axes[("ax", 1)], "叠加时两颗没共用一格"
+            tt = p._title_lbls[("ax", (0, 1))].cget("text")
+            assert "通道一" in tt and "通道二" in tt and "\n" in tt, tt
+            # 两颗的线色必须不同（颜色表示「哪颗」）
+            assert (p.lines[("ax", 0)].get_color()
+                    != p.lines[("ax", 1)].get_color())
+
+            p.layout_mode.set("分屏")
+            p._on_layout()
+            assert len(p._slots) == 12, len(p._slots)
+            p.shutdown()
+            return "分屏 12 格 / 叠加 6 格，标题与配色都对"
+        finally:
+            r.destroy()
+
+    def _filters():
+        """通道 / 轴过滤：格子数要跟着变，全不勾按全选处理。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 1024
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            p._sink([(i & 0xFFFF, int(ts[i]), (100, 0, 0), (0, 0, 0), 0, 0)
+                     for i in range(n)], 0)
+            p._redraw()
+
+            p.sensor_sel.set("通道一")
+            p._on_layout()
+            assert len(p.cells) == 6, len(p.cells)
+            assert all(k[1] == 0 for k in p.cells), p.cells
+            p._redraw()
+
+            p.sensor_sel.set("全部")
+            for ch in ("ay", "az", "gx", "gy", "gz"):
+                p.axis_vars[ch].set(False)
+            p._on_axis_menu()
+            assert [k[0] for k in p.cells] == ["ax", "ax"], p.cells
+            assert "AX" in p._axis_btn_text(), p._axis_btn_text()
+            p._redraw()                          # 单轴也要能画出来
+
+            for v in p.axis_vars.values():
+                v.set(False)                      # 一个都不勾
+            p._on_axis_menu()
+            assert len(p.cells) == 12, len(p.cells)   # 退回全选，不留空图
+            p._axes_all()
+            assert len(p.cells) == 12, len(p.cells)
+            p.shutdown()
+            return "单通道 6 格 / 单轴 2 格 / 全不勾退回 12 格"
+        finally:
+            r.destroy()
+
+    def _single_sensor_fallback():
+        """只接了一颗：通道二的格子要留着，标题标「（未接）」，不能让布局跳变。"""
+        r = tk.Tk()
+        r.withdraw()
+        try:
+            p = ImuLivePanel(r)
+            p.collecting = True
+            rate, n = 416.0, 1024
+            ts = (np.arange(n) / rate * 1e6).astype(np.int64)
+            p._sink([(i & 0xFFFF, int(ts[i]), (100, 0, 0), (0, 0, 0), 0, 0)
+                     for i in range(n)], 0)
+            p._redraw()
+            assert len(p._slots) == 12, len(p._slots)
+            t1 = p._title_lbls[("ax", 1)].cget("text")
+            assert "未接" in t1, t1
+            x, y = p.lines[("ax", 1)].get_data()
+            assert x.size == 0, "没接的传感器不该有曲线"
+            p.shutdown()
+            return "通道二标「未接」，格子保留"
+        finally:
+            r.destroy()
+
+    def _heartbeat():
+        """心跳线程：按间隔写 ping，stop 后必须退出。"""
+        class _Link:
+            def __init__(self):
+                self.writes = []
+
+            def write(self, data):
+                self.writes.append(data)
+
+        link = _Link()
+        hb = ImuHeartbeat(link, interval=0.2)
+        hb.start()
+        time.sleep(0.7)
+        hb.stop()
+        hb.join(1.0)
+        assert not hb.is_alive(), "心跳线程没退出"
+        assert link.writes and all(w == b"ping\r\n" for w in link.writes)
+        assert 2 <= len(link.writes) <= 5, len(link.writes)
+        return "%.1f s 内发了 %d 次 ping" % (0.7, len(link.writes))
+
+    def _heartbeat_no_deadlock():
+        """心跳不能和 link 自带的写锁死锁。
+
+        真串口（ImuRawSerial / imu_open_serial）的 write 内部就会拿 _wb_lock。
+        心跳要是自己再套一层同一把锁，threading.Lock 不可重入 → 第一次发送就
+        死锁，写锁被永久占住，主线程所有命令都发不出去（界面「一连接就卡死」）。
+        """
+        import threading
+
+        class _SelfLockingLink:
+            def __init__(self):
+                self.writes = []
+                self._wb_lock = threading.Lock()
+
+            def write(self, data):
+                with self._wb_lock:          # 和真串口一样：write 自己加锁
+                    self.writes.append(data)
+
+        link = _SelfLockingLink()
+        hb = ImuHeartbeat(link, interval=0.2)
+        hb.start()
+        time.sleep(0.7)
+        hb.stop()
+        hb.join(1.0)
+        assert not hb.is_alive(), "心跳线程死锁了（没退出）"
+        assert 2 <= len(link.writes) <= 5, len(link.writes)
+        # 主线程现在还能拿到写锁发命令
+        got = link._wb_lock.acquire(timeout=1.0)
+        assert got, "写锁被心跳线程占死，主线程发不出命令"
+        link._wb_lock.release()
+        return "心跳 %d 次，主线程仍能拿到写锁" % len(link.writes)
+
+    check("频谱视图", _spectrum_view)
+    check("双 IMU 布局", _dual_layout)
+    check("通道/轴过滤", _filters)
+    check("单颗降级", _single_sensor_fallback)
+    check("上位机心跳", _heartbeat)
+    check("心跳不死锁", _heartbeat_no_deadlock)
 
     print()
     if FAILS:
