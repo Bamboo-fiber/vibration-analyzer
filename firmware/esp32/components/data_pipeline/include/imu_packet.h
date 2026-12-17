@@ -32,6 +32,10 @@ _Static_assert(sizeof(imu_frame_t) == 32, "imu_frame_t must be 32 bytes");
  * Flash recordings stay on imu_frame_t. */
 #define IMU_USB_MAGIC_0     0xA5
 #define IMU_USB_MAGIC_1     0x5A
+/* 第二颗传感器的批量包用另一对 magic，16 字节包头本身不变（已经塞满，
+ * 加字段会同时破坏上下位机）。上位机按 magic 把两路分流。 */
+#define IMU_USB_MAGIC2_0    0xA6
+#define IMU_USB_MAGIC2_1    0x6A
 #define IMU_USB_HDR_SIZE    16
 #define IMU_USB_SAMPLE_BYTES 12
 
