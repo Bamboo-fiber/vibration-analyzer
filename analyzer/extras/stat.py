@@ -4277,6 +4277,14 @@ class StatPageMixin:
             if rows:
                 head += ["", "── 触发参数（文件记录头）──",
                          "参数\t数值\t说明"] + rows
+        elif fmt == "presbuf":
+            head = [
+                f"文件      : {self.log.path}",
+                "格式      : presbuf（无坐标连续采集，#### 分隔块）",
+                f"测点      : {blk['point']}/{blk['point_total']}   无坐标",
+                f"采样序号  : 第 {blk['sample']} 次 / 共 "
+                f"{self.log.sample_total(blk['point'])} 次",
+            ]
         elif fmt == "merge":
             head = [
                 f"来源文件  : {blk.get('src_name') or '—'}",

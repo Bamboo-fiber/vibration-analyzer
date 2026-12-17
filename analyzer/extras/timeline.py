@@ -293,9 +293,10 @@ class TimePanel(tk.Frame):
             self.load_log(log)
             return
         # probe 日志：用块级 ref_tick / IMU 窗口当场算一份时序，不用另找文件
-        if isinstance(log, ProbeLog) or (
-                getattr(log, "fmt", "") == "merge"
-                and "probe" in (getattr(log, "formats", None) or ())):
+        if ((isinstance(log, ProbeLog)
+             and getattr(log, "fmt", "") == "probe")
+                or (getattr(log, "fmt", "") == "merge"
+                    and "probe" in (getattr(log, "formats", None) or ()))):
             self.load_viewer_log(log)
             if self.log is not None and self.log.rows:
                 return
@@ -318,7 +319,7 @@ class TimePanel(tk.Frame):
         网格 / 采集记录没有块级时间戳，这里不动（保持原来的内容）。
         """
         tl = None
-        if isinstance(log, ProbeLog):
+        if isinstance(log, ProbeLog) and getattr(log, "fmt", "") == "probe":
             tl = parse_probe_timing(log)
         elif getattr(log, "fmt", "") == "merge":
             # 文件夹里得真有 probe 文件才去逐个解析（网格文件夹没有块级时间戳）

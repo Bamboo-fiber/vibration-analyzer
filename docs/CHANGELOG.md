@@ -31,6 +31,10 @@ and is not renumbered:
 
 ## Entries
 
+### Unreleased — presbuf 无坐标日志
+
+- **New log format `presbuf`.** Blocks are separated by `##################` lines and carry `ref_time` / `imu_sensor` / `imu_time` / `accel_x..z` (no `=== probe at X=, Y= ===` header, no coordinates). `analyzer/data` now detects and indexes it as `PresbufLog` (subclass of `ProbeLog`, `fmt="presbuf"`): all blocks belong to point 1 and are numbered 1..N in file order, so every block is shown by the existing sample spinner / mouse wheel. Folder mode keys each file as its own point; missing axes (gx/gy/gz) are hidden in the UI, and `cs1237` strain blocks are parsed when present. The time page skips this format (no `ref_tick` / `t_z`).
+
 ### 2.6.0 — 2026-12-16 · live spectrum + host heartbeat
 
 `APP_VERSION` 2.5.1 → **2.6.0**. `FW_VERSION` stays **2.4.0** (hardware revision unchanged), but the

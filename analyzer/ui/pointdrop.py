@@ -53,6 +53,8 @@ class PointDrop(tk.Frame):
         return f"{v:.1f}" if isinstance(v, (int, float)) else "—"
 
     def _row_text(self, p):
+        if p.get("x") is None or p.get("y") is None:
+            return f"{p['point']}/{self._total}  (无坐标)"
         return (f"{p['point']}/{self._total}  "
                 f"(X={self._fmt_xy(p.get('x'))}, Y={self._fmt_xy(p.get('y'))})")
 

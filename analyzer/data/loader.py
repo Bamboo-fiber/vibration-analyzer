@@ -8,8 +8,8 @@ import os
 import threading
 import numpy as np
 
-from analyzer.data.models import GridLog, PointLog, ProbeLog, ProbeTimingLog, TimeLog
-from analyzer.data.parse import _PROBE_TICK_HZ, _TICK_WRAP, _TIMELOG_RE, _imu_forward, _parse_block_text, _parse_point_block, _parse_probe_text
+from analyzer.data.models import GridLog, PointLog, PresbufLog, ProbeLog, ProbeTimingLog, TimeLog
+from analyzer.data.parse import _PROBE_TICK_HZ, _TICK_WRAP, _TIMELOG_RE, _imu_forward, _is_presbuf_head, _parse_block_text, _parse_point_block, _parse_probe_text
 from analyzer.config import IMU_CHANNELS, _POINT_HEAD_RE, _PROBE_RE, _PT_RE
 
 __all__ = ["BATCH_EXTS", "scan_log_folder", "parse_probe_timing", "_empty_timing", "merge_probe_timing", "load_log", "is_grid_log", "FolderLog"]
@@ -32,6 +32,8 @@ def is_grid_log(path, probe=8192):
         return True
     if _PROBE_RE.search(head) is not None:
         return True
+    if _is_presbuf_head(head):
+        return True
     if _POINT_HEAD_RE.search(head) is not None:
         return True
     if b"PRES_DATA_CH0_SRC=" in head:
@@ -44,6 +46,7 @@ def is_grid_log(path, probe=8192):
         except OSError:
             return False
         return (_PROBE_RE.search(head2) is not None
+                or _is_presbuf_head(head2)
                 or _POINT_HEAD_RE.search(head2) is not None)
     return False
 
@@ -127,6 +130,8 @@ def load_log(path, probe=65536):
         return TimeLog(path)
     if _PROBE_RE.search(head) is not None or b"probe at X=" in head:
         return ProbeLog(path)
+    if _is_presbuf_head(head):
+        return PresbufLog(path)
     if _POINT_HEAD_RE.search(head) is not None or b"PRES_DATA_CH0_SRC=" in head:
         return PointLog(path)
     return GridLog(path)
@@ -335,8 +340,8 @@ class FolderLog:
             xy[key] = (x, y)
         self._points = [
             {"point": no,
-             "x": float(xy[k][0]) if xy[k][0] is not None else 0.0,
-             "y": float(xy[k][1]) if xy[k][1] is not None else 0.0,
+             "x": float(xy[k][0]) if xy[k][0] is not None else None,
+             "y": float(xy[k][1]) if xy[k][1] is not None else None,
              "count": cnt.get(no, 0)}
             for k, no in sorted(pt_no.items(), key=lambda kv: kv[1])
         ]
@@ -395,7 +400,7 @@ class FolderLog:
             raw = f.read(size)
 
         fmt = blk.get("fmt")
-        if fmt == "probe":
+        if fmt in ("probe", "presbuf"):
             strain, imu, _kv = _parse_probe_text(raw.decode("utf-8", "ignore"))
             imu = _imu_forward(imu)
         elif fmt == "point":

@@ -9,7 +9,7 @@ import numpy as np
 
 from analyzer.config import BLOCK_SAMPLES, IMU_CHANNELS, _DATA_RE, _KV_RE, _TIME_RE
 
-__all__ = ["_REC_MARK", "_POINT_MARK", "_POINT_LINE_RE", "_PROBE_CHAN_ALIASES", "_PROBE_CHAN_SCAN", "_PROBE_STRAIN_SCAN", "_CHAN_SCAN_LIMIT", "_TIMELOG_RE", "_TIME_KV_RE", "_NUMB", "_PROBE_REF_TICK_RE", "_PROBE_REF_TIME_RE", "_PROBE_IMU_RANGE_RE", "_PROBE_NLOG_RE", "_PROBE_IMU_START_RE", "_PROBE_Z_START_RE", "_PROBE_END_TICK_RE", "_PROBE_DT_Z_IMU_RE", "_PROBE_DT_END_Z_RE", "_PROBE_T_Z_RE", "_PROBE_T_IMU_RE", "_PROBE_T_TRIG_RE", "_PROBE_IAZ_RE", "_PROBE_ZCT_RE", "_PROBE_TICK_HZ", "_TICK_WRAP", "_parse_block_text", "_num_array", "_parse_probe_text", "_imu_forward", "_parse_point_block"]
+__all__ = ["_REC_MARK", "_POINT_MARK", "_POINT_LINE_RE", "_PROBE_CHAN_ALIASES", "_PROBE_CHAN_SCAN", "_PROBE_STRAIN_SCAN", "_CHAN_SCAN_LIMIT", "_TIMELOG_RE", "_TIME_KV_RE", "_NUMB", "_PROBE_REF_TICK_RE", "_PROBE_REF_TIME_RE", "_PROBE_IMU_RANGE_RE", "_PROBE_NLOG_RE", "_PROBE_IMU_START_RE", "_PROBE_Z_START_RE", "_PROBE_END_TICK_RE", "_PROBE_DT_Z_IMU_RE", "_PROBE_DT_END_Z_RE", "_PROBE_T_Z_RE", "_PROBE_T_IMU_RE", "_PROBE_T_TRIG_RE", "_PROBE_IAZ_RE", "_PROBE_ZCT_RE", "_PROBE_TICK_HZ", "_TICK_WRAP", "_parse_block_text", "_num_array", "_parse_probe_text", "_imu_forward", "_parse_point_block", "_PRESBUF_SEP_RE", "_is_presbuf_head"]
 
 
 _REC_MARK = b"---"
@@ -97,6 +97,28 @@ def _parse_block_text(text):
     return strain, imu
 
 
+
+
+# ---------------- presbuf 连续采集日志（无坐标格式） ----------------
+# 块与块之间只用一行 #### 分隔（首尾各一行，相邻两块之间是连续两行）：
+#   ##################
+#   ref_time: 2617.118326
+#   imu_sensor: mc3419
+#   imu_units: raw_adc
+#   imu_time: [0.0, 0.0005, ...]
+#   accel_x: [-675, -243, ...]
+#   accel_y: [...]
+#   accel_z: [...]
+#   imu_samples_logged: 4024
+#   ##################
+_PRESBUF_SEP_RE = re.compile(rb"(?m)^[ \t]*#{6,}[ \t]*\r?$")
+
+
+def _is_presbuf_head(head):
+    """文件头判定 presbuf 格式：有块分隔线 + imu_time，且不是 probe 块头。"""
+    return (b"probe at" not in head
+            and b"imu_time:" in head
+            and _PRESBUF_SEP_RE.search(head) is not None)
 
 
 # ---------------- 新采集固件（李工）probe 格式 ----------------

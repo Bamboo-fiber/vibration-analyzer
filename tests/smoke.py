@@ -70,6 +70,34 @@ def make_probe_log(path, blocks=3, n_strain=64, n_imu=200):
     return path
 
 
+def make_presbuf_log(path, blocks=2, n=64):
+    """造一份无坐标 presbuf 格式日志（#### 分隔块，只有加速度三轴）。"""
+    rng = np.random.default_rng(20261217)
+    out = []
+    for _b in range(blocks):
+        t = np.arange(n) / 2000.0
+        ax = rng.standard_normal(n) * 20 - 80
+        ay = rng.standard_normal(n) * 20 + 20
+        az = rng.standard_normal(n) * 20 + 2030
+        out += [
+            "##################",
+            "ref_time: 2617.118326",
+            "imu_sensor: mc3419",
+            "imu_units: raw_adc",
+            "imu_data_rate: 2000",
+            "imu_range_g: 16",
+            "imu_time: [%s]" % ",".join("%.4f" % v for v in t),
+            "accel_x: [%s]" % ",".join("%d" % v for v in ax),
+            "accel_y: [%s]" % ",".join("%d" % v for v in ay),
+            "accel_z: [%s]" % ",".join("%d" % v for v in az),
+            "imu_samples_logged: %d" % n,
+            "##################",
+        ]
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
+    return path
+
+
 def count_widgets(w):
     n = 1
     for c in w.winfo_children():
@@ -95,6 +123,19 @@ def main():
     log_path = make_probe_log(os.path.join(tmp, "smoke.log"))
     log = check("load_log", load_log, log_path)
     check("块数 = 3", lambda: len(log.blocks) == 3 and "%d 块" % len(log.blocks))
+
+    # 无坐标 presbuf：全部块归到测点 1，按顺序可翻到第 N 块
+    pb_path = make_presbuf_log(os.path.join(tmp, "presbuf.log"), blocks=4)
+    pb = check("presbuf load_log", load_log, pb_path)
+    check("presbuf 格式", lambda: getattr(pb, "fmt", "") == "presbuf")
+    check("presbuf 块数 = 4", lambda: pb.n_blocks == 4)
+    check("presbuf 单测点 4 采样",
+          lambda: pb.point_total() == 1 and pb.sample_total(1) == 4)
+    check("presbuf 通道 = ax/ay/az", lambda: pb.imu_channels == ["ax", "ay", "az"])
+    s_pb, i_pb = pb.load_block(3)
+    check("presbuf 第 4 块 64 点",
+          lambda: len(s_pb) == 0 and len(i_pb) == 64
+          and int(pb.find_block(1, 4)) == 3)
 
     print("[3] 算法抽查")
     x = np.cumsum(np.random.default_rng(1).standard_normal(4000)) * 0.1

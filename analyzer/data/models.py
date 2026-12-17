@@ -8,12 +8,12 @@ import re
 import threading
 import numpy as np
 
-from analyzer.data.parse import _CHAN_SCAN_LIMIT, _POINT_LINE_RE, _POINT_MARK, _PROBE_CHAN_ALIASES, _PROBE_CHAN_SCAN, _PROBE_DT_END_Z_RE, _PROBE_DT_Z_IMU_RE, _PROBE_END_TICK_RE, _PROBE_IAZ_RE, _PROBE_IMU_RANGE_RE, _PROBE_IMU_START_RE, _PROBE_NLOG_RE, _PROBE_REF_TICK_RE, _PROBE_REF_TIME_RE, _PROBE_STRAIN_SCAN, _PROBE_TICK_HZ, _PROBE_T_IMU_RE, _PROBE_T_TRIG_RE, _PROBE_T_Z_RE, _PROBE_ZCT_RE, _PROBE_Z_START_RE, _REC_MARK, _TICK_WRAP, _TIME_KV_RE, _imu_forward, _parse_block_text, _parse_point_block, _parse_probe_text
+from analyzer.data.parse import _CHAN_SCAN_LIMIT, _PRESBUF_SEP_RE, _POINT_LINE_RE, _POINT_MARK, _PROBE_CHAN_ALIASES, _PROBE_CHAN_SCAN, _PROBE_DT_END_Z_RE, _PROBE_DT_Z_IMU_RE, _PROBE_END_TICK_RE, _PROBE_IAZ_RE, _PROBE_IMU_RANGE_RE, _PROBE_IMU_START_RE, _PROBE_NLOG_RE, _PROBE_REF_TICK_RE, _PROBE_REF_TIME_RE, _PROBE_STRAIN_SCAN, _PROBE_TICK_HZ, _PROBE_T_IMU_RE, _PROBE_T_TRIG_RE, _PROBE_T_Z_RE, _PROBE_ZCT_RE, _PROBE_Z_START_RE, _REC_MARK, _TICK_WRAP, _TIME_KV_RE, _imu_forward, _parse_block_text, _parse_point_block, _parse_probe_text
 from analyzer.dsp.basic import _cluster_coords
 from analyzer.dsp.mesh import _MESH_BLOCK_MAX, _MESH_MARK, _parse_mesh_block
 from analyzer.config import IMU_CHANNELS, _HEADER_RE, _KV_PAIR_RE, _PROBE_MARK, _PROBE_RE, _PROBE_RUN_RE, _PT_MARK, _PT_RE
 
-__all__ = ["GridLog", "ProbeLog", "PointLog", "TimeLog", "ProbeTimingLog"]
+__all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTimingLog"]
 
 
 class GridLog:
@@ -415,6 +415,71 @@ class ProbeLog:
         self._cache_data = None
 
 
+
+
+class PresbufLog(ProbeLog):
+    """无坐标的 presbuf 连续采集日志（MC3419：#### 分隔块，每块一段连续采集）。
+
+    块间只有一行 #### 分隔，没有 `=== probe at X=..` 块头、也没有 X/Y，
+    所以不按坐标分测点：整份文件的所有块都归到测点 1，按文件顺序编成
+    第 1..N 次采样——界面上「测点 × 采样」就是 1 × N，全部块都能按序翻到。
+    块内数据格式和 probe 一样（imu_time / accel_x..z / 可能带的 cs1237），
+    解析和按需读取直接沿用 ProbeLog。
+    """
+
+    fmt = "presbuf"
+
+    def _build_index(self):
+        with open(self.path, "rb") as f:
+            data = f.read()
+
+        # 用 #### 分隔线切块。文件首尾各有一行 ####，相邻块之间是连续两行，
+        # 按分隔线切会切出空段，只保留带数据键的段。
+        spans = []
+        pos = 0
+        for m in _PRESBUF_SEP_RE.finditer(data):
+            seg = data[pos:m.start()]
+            start = pos
+            pos = m.end()
+            if b"imu_time:" in seg or b"accel_" in seg or b"cs1237:" in seg:
+                spans.append((start, m.start()))
+        tail = data[pos:]
+        if b"imu_time:" in tail or b"accel_" in tail or b"cs1237:" in tail:
+            spans.append((pos, len(data)))
+
+        n = len(spans)
+        self.blocks = []
+        for i, (s, e) in enumerate(spans):
+            self.blocks.append({
+                "point": 1,
+                "point_total": 1,
+                "sample": i + 1,
+                "x": None,
+                "y": None,
+                "z": None,
+                "trigger_tick": None,
+                "run": 0,
+                "run_total": 0,
+                "offset": s,
+                "end": e,
+            })
+            self._by_ps[(1, i + 1)] = i
+        self._points = ([{"point": 1, "x": None, "y": None, "count": n}]
+                        if n else [])
+
+        # 通道集合看第一块就够：同一份文件的每块字段一致
+        head = data[spans[0][0]:spans[0][1]] if spans else data[:_CHAN_SCAN_LIMIT]
+        have = {m.group(1).decode() for m in _PROBE_CHAN_SCAN.finditer(head)}
+        self.imu_channels = [
+            ch for ch, aliases in _PROBE_CHAN_ALIASES.items()
+            if any(a in have for a in aliases)
+        ]
+        self.has_strain = bool(_PROBE_STRAIN_SCAN.search(head))
+        self.mesh_blocks = []
+        self.dropped = 0
+        self.runs = []
+        self._run_first = {0: 0} if n else {}
+        del data
 
 
 class PointLog:

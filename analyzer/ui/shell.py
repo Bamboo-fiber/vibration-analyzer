@@ -1198,7 +1198,8 @@ class ShellMixin:
             self._set_file_label("未打开文件")
             return
 
-        kind_map = {"probe": "probe", "grid": "网格", "point": "采集记录"}
+        kind_map = {"probe": "probe", "grid": "网格", "point": "采集记录",
+                    "presbuf": "presbuf（无坐标）"}
         self._attach_log(log, name, kind_map.get(getattr(log, "fmt", "grid"),
                                                  "网格"))
 
@@ -1323,6 +1324,9 @@ class ShellMixin:
             info = (f"{name}   |   {log.n_files} 文件 · {log.n_blocks} 块"
                     f"   |   {log.point_total()} 测点 × {smax} 采样"
                     f"{drop_txt}{fail_note}")
+        elif fmt == "presbuf":
+            info = (f"{name}   |   {kind}   |   {log.n_blocks} 块"
+                    f"（按文件顺序全部显示）{drop_note}")
         elif runs:
             info = (f"{name}   |   {kind}  |   {log.point_total()} 测点 × "
                     f"{smax} 采样   |   共 {max(runs)} 次调平{drop_note}")
@@ -1608,6 +1612,9 @@ class ShellMixin:
             z = blk.get("z")
             ztxt = f"    trigger_z={z:.4f}" if z is not None else ""
             extra = f"第 {blk['sample']} 次采样{ztxt}"
+        elif fmt == "presbuf":
+            extra = (f"第 {blk['sample']} 次采样"
+                     f"（共 {self.log.n_blocks} 块）")
         elif fmt == "merge":
             # 文件夹模式：第 N 次是「这个测点在所有文件里的第 N 块」，
             # 后面缀上这一块来自哪个文件，别让人以为是一个大文件
