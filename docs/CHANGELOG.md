@@ -41,6 +41,9 @@ and is not renumbered:
   cell gets a white + amber outline, and hovering a coloured cell shows a hand cursor.
 - **「3点取中位」 still applies.** The heatmap judges points from all data with the same rule as the
   tables, whether the median mode is on or off.
+- **「每点最多块」 defaults to 0 (全部算完).** Previously it started at 20 and sampled blocks per
+  point; you no longer need to clear the field every launch. Enter a positive number to cap or
+  sample again.
 
 ### 2.6.2 — 2026-12-17 · stat table double-click jumps
 
