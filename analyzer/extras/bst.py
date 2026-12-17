@@ -13,7 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
-from analyzer.config import BAR_BG, UI_FONT
+from analyzer.config import BAR_BG, SEL_BAND, UI_FONT
 from analyzer.dsp.bst import (
     BST_OK_COLORS, BST_OK_RANGE, BST_OK_STD, BST_SAMPLES_PER_POINT, _BST_KV_RE,
     _BST_SEQ_RE, _BST_SKIP, _bst_fmt, _bst_xy,
@@ -44,8 +44,11 @@ class BstPanel(tk.Frame):
         self.metric = "bst_zoft"
         self.stats = None
         self._vals = np.zeros(0)
+        self._all_disp = np.zeros(0)  # 全部测点的显示值：热点图不受「点」筛选影响
         self._hl = []            # 左图上的高亮 artist
         self._sel = None         # 选中的块索引（0 起）
+        self._hm_cells = {}      # 达标图 (行, 列) -> 测点分组号
+        self._hm_cursor = None   # 当前鼠标指针样式（手型 / 默认）
         # 「3点取中位」开关：勾上后每 3 次探测取一个中位数，
         # 极差/均值/标准差、两张图、下表、CSV 都按组中位数来算；
         # 不勾则按原来「全部一起算」的方式。
@@ -92,6 +95,7 @@ class BstPanel(tk.Frame):
                 "按日志里的热床坐标 X/Y 分点：同一个坐标就是一个点，\n"
                 "下拉里直接显示坐标（不显示点号）。\n"
                 "选「全部」看整体，选某个坐标就只看那个点的探测。\n"
+                "也可以直接点击下方「探点达标图」里的格子来切换。\n"
                 "统计、三张图和下表都会跟着变。")
 
         # 「3点取中位」：每 3 次探测一组，取中位数，后面统计都按组中位数来。
@@ -155,6 +159,8 @@ class BstPanel(tk.Frame):
         self.canvas = _mpl.FigureCanvasTkAgg(self.fig, master=box)
         self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH,
                                          expand=True)
+        self.canvas.mpl_connect("button_press_event", self._on_heat_click)
+        self.canvas.mpl_connect("motion_notify_event", self._on_heat_hover)
         self.bind("<Configure>", self._on_resize, add="+")
 
     def _fit_cols(self, evt=None):
@@ -400,6 +406,8 @@ class BstPanel(tk.Frame):
         self.stats = None
         self._st = None
         self._vals = np.zeros(0)
+        self._all_disp = np.zeros(0)
+        self._hm_cells = {}
         self._hl = []
         self._sel = None
         try:
@@ -417,9 +425,13 @@ class BstPanel(tk.Frame):
             self._sel = None
             self._refresh()
 
-    def _collect(self):
-        """当前「点」下拉范围内的值；范围外留 NaN，画图/表格会自动跳过。"""
-        g = self._point_sel()
+    def _collect(self, g="__cur__", use_sel=True):
+        """当前「点」下拉范围内的值；范围外留 NaN，画图/表格会自动跳过。
+
+        g=None 且 use_sel=False 时取全部测点（热点图用，不能跟当前筛选变）。
+        """
+        if use_sel:
+            g = self._point_sel()
         vals = np.full(len(self.rows), np.nan)
         for i, d in enumerate(self.rows):
             if g is not None and d.get("grp") != g:
@@ -427,7 +439,6 @@ class BstPanel(tk.Frame):
             v = d.get(self.metric)
             if v is not None:
                 vals[i] = v
-        self._vals = vals
         return vals
 
     def _on_group3(self, _evt=None):
@@ -500,7 +511,15 @@ class BstPanel(tk.Frame):
         # self._vals 始终是「当前显示值」，self._xs 是对应的横轴坐标；
         # 表格选中 / 跳块 / 导出都按行索引取值，因此这里替换后各处自动跟随。
         gsel = self._point_sel()
-        disp, xs = self._build_disp(vals, gsel)
+        # 热点图始终按全部测点判定：选中某个点只筛选上面两张图 / 表格，
+        # 否则再点热点图里别的格子就没有入口了。
+        if gsel is None:
+            disp, xs = self._build_disp(vals, None)
+            self._all_disp = disp
+        else:
+            all_raw = self._collect(g=None, use_sel=False)
+            self._all_disp, _ = self._build_disp(all_raw, None)
+            disp, xs = self._build_disp(vals, gsel)
         self._vals = disp
         self._xs = xs
         v = disp[np.isfinite(disp)]
@@ -872,6 +891,49 @@ class BstPanel(tk.Frame):
                                          zorder=5))
         self.canvas.draw_idle()
 
+    def _cell_grp_at(self, event):
+        """鼠标事件落在达标图的哪个格子上 → 该格测点分组号；空白处返回 None。"""
+        if getattr(event, "inaxes", None) is not getattr(self, "ax3", None):
+            return None
+        try:
+            x, y = float(event.xdata), float(event.ydata)
+        except (TypeError, ValueError):
+            return None
+        if not (np.isfinite(x) and np.isfinite(y)):
+            return None
+        j = int(np.floor(x + 0.5))
+        i = int(np.floor(y + 0.5))
+        return self._hm_cells.get((i, j))
+
+    def _on_heat_hover(self, event):
+        """悬停在有色格子上时切换成手型指针；不在格子上恢复默认。"""
+        tb = getattr(self, "mpl_toolbar", None)
+        if tb is not None and getattr(tb, "mode", ""):
+            return
+        cur = "hand2" if self._cell_grp_at(event) is not None else ""
+        if cur == self._hm_cursor:
+            return
+        try:
+            self.canvas.get_tk_widget().configure(cursor=cur)
+            self._hm_cursor = cur
+        except tk.TclError:
+            pass
+
+    def _on_heat_click(self, event):
+        """点击达标图格子：把「坐标」切换到该测点，上面两张图和表格一起刷新。"""
+        if getattr(event, "button", None) != 1:
+            return
+        tb = getattr(self, "mpl_toolbar", None)
+        if tb is not None and getattr(tb, "mode", ""):
+            return
+        g = self._cell_grp_at(event)
+        if g is None:
+            return
+        lab = self._opt_of(g)
+        if self.point_var.get() != lab:
+            self.point_var.set(lab)
+            self._on_point()
+
     def _jump(self):
         """跳到这个块在波形页的样子（双击表格也行）。"""
         if self._sel is None:
@@ -1034,13 +1096,14 @@ class BstPanel(tk.Frame):
         """按点分组算极差/标准差并按判据判定，返回热点图与报告共用数据。
 
         判据：极差 ≤ BST_OK_RANGE(0.02) 且 标准差 ≤ BST_OK_STD(0.003)。
-        用当前显示序列 self._vals：勾了「3点取中位」就按组中位数判定，
-        否则按每个点的全部探测值判定——与界面统计口径保持一致。
+        用全部测点的显示序列 self._all_disp：勾了「3点取中位」就按组中位数
+        判定，否则按每个点的全部探测值判定——与界面统计口径保持一致。
+        不受「坐标」下拉筛选影响，热点图始终显示全部点。
         返回 dict：{items:[{grp,x,y,n,med,rng,std,ok,...}], nok, nbad, ...}
         """
         if not getattr(self, "_st", None) or not self.rows:
             return None
-        vals = self._vals
+        vals = self._all_disp if self._all_disp.size else self._vals
         grp3 = bool(self._st.get("group3"))
         # 每个点的有效值 + 原始探测值 + 坐标（取该点第一行带坐标的 x/y）
         # 多文件合并时同坐标的块首尾相接，原始探测数是「该点一共几次」；
@@ -1105,6 +1168,7 @@ class BstPanel(tk.Frame):
         """
         from matplotlib import patheffects as pe
         from matplotlib.colors import ListedColormap, BoundaryNorm
+        from matplotlib.patches import Rectangle
         ax = getattr(self, "ax3", None)
         if ax is None:
             return
@@ -1117,6 +1181,7 @@ class BstPanel(tk.Frame):
                 pass
             self._hm_cbar = None
         ax.clear()
+        self._hm_cells = {}
         if not q or not q["items"]:
             ax.set_xticks([]); ax.set_yticks([])
             ax.text(0.5, 0.5, "没有可判定的点", ha="center", va="center",
@@ -1150,6 +1215,8 @@ class BstPanel(tk.Frame):
             JUDGE[i, j] = (1.0 if it["ok"] else 0.0) if EN[i, j] else -1.0
             CNT[i, j] = it["n"]
             FB[i, j] = bool(it.get("fallback", False))
+            if it.get("grp") is not None:
+                self._hm_cells[(i, j)] = it["grp"]
         # 字号随网格密度缩放
         nedge = max(nx, ny)
         fs = 10 if nedge <= 5 else (8 if nedge <= 9 else (6.5 if nedge <= 13 else 5.5))
@@ -1196,7 +1263,7 @@ class BstPanel(tk.Frame):
         ax.set_xticklabels([f"{v:g}" for v in xs], fontsize=tick_fs,
                            rotation=rot, ha="right" if rot else "center")
         ax.set_yticklabels([f"{v:g}" for v in ys], fontsize=tick_fs)
-        ax.set_xlabel("X (mm)", fontsize=8.5)
+        ax.set_xlabel("X (mm)　·　点击色块切换上方两图", fontsize=8.5)
         ax.set_ylabel("Y (mm)", fontsize=8.5)
         mode = "3点中位" if q["group3"] else "原始探测"
         short = (f"　·　{q['nshort']} 点样本不足" if q.get("nshort") else "")
@@ -1213,3 +1280,15 @@ class BstPanel(tk.Frame):
         cb.ax.set_yticklabels(["样本不足", "不达标", "达标"], fontsize=8)
         cb.ax.tick_params(labelsize=8)
         self._hm_cbar = cb
+        # 当前选中的测点：给对应格子描边（白底 + 琥珀色内框，红/绿格都看得清）
+        gsel = (getattr(self, "_st", None) or {}).get("gsel")
+        if gsel is not None:
+            for (i, j), g in self._hm_cells.items():
+                if g == gsel:
+                    ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1,
+                                           fill=False, edgecolor="#ffffff",
+                                           linewidth=3.0, zorder=6))
+                    ax.add_patch(Rectangle((j - 0.5, i - 0.5), 1, 1,
+                                           fill=False, edgecolor=SEL_BAND,
+                                           linewidth=1.8, zorder=7))
+                    break
