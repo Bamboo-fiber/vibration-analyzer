@@ -27,7 +27,11 @@ static const char *TAG = "lsm6ds";
 #define FIFO_TAG_GYRO           0x01
 #define FIFO_TAG_XL             0x02
 #define FIFO_WORD_BYTES         7
-#define FIFO_BURST_WORDS        8   /* 56 bytes, under the SPI DMA limit */
+/* 每次突发读取的 word 数。lsm6ds_read_regs() 的栈缓冲上限是 64 字节
+ * （1 字节命令 + 63 字节数据），所以这里最多 9 个 word = 63 字节。
+ * 原来只有 8（4 个样本），3332 Hz 下每秒要做 830+ 次 SPI 事务，读取跟不上
+ * FIFO 写入就会溢出丢样本——实测 3153 Hz vs 设定 3332 Hz，丢 5.4%。 */
+#define FIFO_BURST_WORDS        9
 
 #define SPI_READ_BIT        0x80
 
@@ -54,6 +58,14 @@ struct lsm6ds_dev_s {
     bool fifo_enabled;
     bool have_g;
     bool have_a;
+    uint32_t fifo_overruns;      /* FIFO_OVR 累计次数（样本被传感器丢弃） */
+    int fifo_level_max;          /* 观测到的最高 FIFO 水位（word 数） */
+    /* 诊断：每个 FIFO tag 出现的次数。配对靠 tag==GYRO/XL，其它 tag 的 word
+     * 会被静默跳过——如果 tag_counts[1] != tag_counts[2]，说明配对在丢样本。 */
+    uint32_t tag_counts[32];
+    uint32_t words_read;         /* 累计从 FIFO 读出的 word 数 */
+    uint32_t fifo_invalid_tags;  /* tag 既不是 GYRO 也不是 XL 的 word 数 */
+    uint32_t fifo_stuck_events;  /* 连续读不到有效 tag 而提前退出的次数 */
     int16_t pend_g[3];
     int16_t pend_a[3];
 };
@@ -332,39 +344,69 @@ int lsm6ds_fifo_read(lsm6ds_handle_t handle, lsm6ds_raw_data_t *out, int max_out
     }
 
     int produced = 0;
-    while (produced < max_out) {
+    /* 死循环防护：原来的循环只在 level<=0 或 produced==max_out 时退出。传感器
+     * 读数变成垃圾时（甩动导致排线/供电接触不良，SPI 读回全 0），水位读出满值
+     * 但每个 word 的 tag 都是 0，一个都配不成对 —— produced 不涨、level 又不为 0，
+     * 循环永不退出，采集任务彻底卡死，上位机表现为「数据中断」且只能断电恢复。
+     * 这里加两道闸：本轮可读的 word 预算，以及连续无效轮数上限。 */
+    int budget = max_out * 2 + FIFO_BURST_WORDS;
+    int bad_rounds = 0;
+    while (produced < max_out && budget > 0) {
         uint8_t st[2];
         if (lsm6ds_read_regs(handle, REG_FIFO_STATUS1, st, sizeof(st)) != ESP_OK) {
             return produced > 0 ? produced : -ESP_FAIL;
         }
         int level = (int)(((st[1] & 0x03) << 8) | st[0]);
+        /* FIFO_STATUS2 bit6 = FIFO_OVR：FIFO 满导致样本被丢弃。原来的代码
+         * 只读 DIFF_FIFO[9:8]，溢出永远统计不到，上位机只能靠时间戳断档
+         * 猜丢帧（而且猜不准）。 */
+        if (st[1] & 0x40) {
+            handle->fifo_overruns++;
+        }
+        if (level > handle->fifo_level_max) {
+            handle->fifo_level_max = level;
+        }
         if (level <= 0) {
             break;
         }
 
+        /* 每个样本需要 2 个 word（gyro + accel）。这里只要够配对的整数倍，
+         * 原来 `* 2 + 2` 多要 2 个 word，会读到下一轮的开头，偶数字节时
+         * 没问题、奇数时会把样本配错位。 */
         int words = level;
-        int need = (max_out - produced) * 2 + 2;
+        int need = (max_out - produced) * 2;
         if (words > FIFO_BURST_WORDS) {
             words = FIFO_BURST_WORDS;
         }
         if (words > need) {
             words = need;
         }
+        if (words <= 0) {
+            break;
+        }
 
         uint8_t buf[FIFO_BURST_WORDS * FIFO_WORD_BYTES];
         if (lsm6ds_read_regs(handle, REG_FIFO_DATA_TAG, buf, (size_t)words * FIFO_WORD_BYTES) != ESP_OK) {
             return produced > 0 ? produced : -ESP_FAIL;
         }
+        budget -= words;
 
+        int good = 0;                 /* 本轮认出来的有效 tag 数 */
         for (int w = 0; w < words && produced < max_out; w++) {
             const uint8_t *word = buf + (w * FIFO_WORD_BYTES);
             uint8_t tag = (uint8_t)((word[0] >> 3) & 0x1F);
+            handle->tag_counts[tag & 0x1F]++;
+            handle->words_read++;
             if (tag == FIFO_TAG_GYRO) {
                 store_xyz(handle->pend_g, word + 1);
                 handle->have_g = true;
+                good++;
             } else if (tag == FIFO_TAG_XL) {
                 store_xyz(handle->pend_a, word + 1);
                 handle->have_a = true;
+                good++;
+            } else {
+                handle->fifo_invalid_tags++;
             }
             if (handle->have_g && handle->have_a) {
                 memcpy(out[produced].gyro, handle->pend_g, sizeof(handle->pend_g));
@@ -374,8 +416,52 @@ int lsm6ds_fifo_read(lsm6ds_handle_t handle, lsm6ds_raw_data_t *out, int max_out
                 handle->have_a = false;
             }
         }
+
+        /* 连续两轮一个有效 tag 都没有：读数已经是垃圾，继续读只会空转。
+         * 记一次 stuck 并退出，让上层重置传感器。 */
+        if (good == 0) {
+            if (++bad_rounds >= 2) {
+                handle->fifo_stuck_events++;
+                break;
+            }
+        } else {
+            bad_rounds = 0;
+        }
     }
     return produced;
+}
+
+uint32_t lsm6ds_fifo_overruns(lsm6ds_handle_t handle)
+{
+    return handle ? handle->fifo_overruns : 0;
+}
+
+int lsm6ds_fifo_level_max(lsm6ds_handle_t handle)
+{
+    return handle ? handle->fifo_level_max : 0;
+}
+
+uint32_t lsm6ds_fifo_tag_count(lsm6ds_handle_t handle, int tag)
+{
+    if (!handle || tag < 0 || tag > 31) {
+        return 0;
+    }
+    return handle->tag_counts[tag];
+}
+
+uint32_t lsm6ds_fifo_words_read(lsm6ds_handle_t handle)
+{
+    return handle ? handle->words_read : 0;
+}
+
+uint32_t lsm6ds_fifo_invalid_tags(lsm6ds_handle_t handle)
+{
+    return handle ? handle->fifo_invalid_tags : 0;
+}
+
+uint32_t lsm6ds_fifo_stuck_events(lsm6ds_handle_t handle)
+{
+    return handle ? handle->fifo_stuck_events : 0;
 }
 
 float lsm6ds_accel_lsb_to_g(lsm6ds_handle_t handle)

@@ -6,7 +6,7 @@
     · 建 Tk 根窗口、开主窗口 AnalyzerWindow
     · 进事件循环
 
-界面代码在 analyzer/app.py 与 analyzer/pages/、analyzer/ui/，
+界面代码在 analyzer/app.py 与 analyzer/extras/、analyzer/ui/，
 算法在 analyzer/dsp/，日志解析在 analyzer/data/，设备对接在 analyzer/imu/。
 
 用法::

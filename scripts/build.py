@@ -44,10 +44,8 @@ def main(argv):
         print("removing previous artifact:", out)
         os.remove(out)
 
-    cmd = pyinstaller() + ["--noconfirm", SPEC]
-    if "--clean" in argv:
-        # Let PyInstaller clear its own cache; never delete directories here.
-        cmd.insert(2, "--clean")
+    extra = ["--clean"] if "--clean" in argv else []
+    cmd = pyinstaller() + extra + ["--noconfirm", SPEC]
     print("version %s\nrunning: %s" % (ver, " ".join(cmd)))
     rc = subprocess.call(cmd, cwd=ROOT)
     if rc != 0:

@@ -31,6 +31,55 @@ and is not renumbered:
 
 ## Entries
 
+### 2.5.1 — 2026-12-15
+
+Windows-native toolchain, capture auto-save and repository housekeeping.
+
+- **Everything builds and runs natively on Windows again** (the 2.4.0 Linux/WSL experiment is over).
+  `scripts/idf.ps1` activates ESP-IDF v5.4.5 in a clean child PowerShell and calls
+  `idf.py -C firmware\esp32`, so no `cd` is needed and an active conda/.venv cannot strip the
+  toolchain from `PATH`. Default port is COM5, overridable with `-Port COM7`; `.vscode/tasks.json`
+  exposes the same three commands as tasks.
+- **Capture auto-save.** Pressing "开始采集" opens `imu_datas/imu_<date>_<time>.csv`, writes every
+  batch with a single `writerows` call under its own lock (separate from the plot lock) and closes
+  the file when capture stops. 14 columns: `seq, ts_us`, six raw values and six scaled values
+  (`g` / `°/s`). `imu_datas/` is git-ignored, so captured data never leaves the machine.
+- `analyzer/pages/` is now `analyzer/extras/`; the standalone `tools/bst_zoft_viewer.py` is gone.
+- Firmware docs and ignore rules were folded into the repository root: `firmware/README.md` merged
+  into `README.md`, `firmware/esp32/.gitignore` and `firmware/esp32/.vscode/` removed.
+  `firmware/esp32/.clangd` stays, it is ESP-IDF specific and has no root counterpart.
+- The working copy now lives at `E:\MY_LAB\VIBRATION_ANALYZER`. `firmware/esp32/build/` caches
+  **absolute** paths and does not travel with the repository, so the first build after a move fails
+  with "configured for project … not …" and needs `idf.py fullclean`; the trap is documented in the
+  README's known-issues list.
+
+Verified: `tests/smoke.py` passes at the new path (11 tabs, 9 figures, 21 axes, 45 curves); the
+firmware was rebuilt from scratch after `fullclean` (app image 0xcb8e0 bytes, 59 % of the app
+partition free). Not flashed: no board was connected during the check.
+
+### 2.4.1 — 2026-12-15
+
+IMU data-stall fixes, a faster device page and sensor-health diagnostics.
+
+- **No more stalls or "dropped frames" under violent motion.** Three independent causes were fixed:
+  - the plot redraw held the UI lock while the reader thread was blocked on the serial port — the
+    live panel now uses a NumPy ring buffer and repaints only the dirty region;
+  - the Windows DCB had `fInX` enabled, so XON/XOFF bytes inside the binary stream throttled the
+    port — flow control is off, the read buffer is larger, backlog is drained on open and read
+    errors are reported instead of swallowed;
+  - the firmware's FIFO read loop could spin forever on an invalid tag — it now has a read budget,
+    bails out on bad tags, counts overflow / tag / watermark events and can recover the sensor.
+- **Timestamps are continuous.** Each batch used to reconstruct `ts_us` from the host's `now`, so
+  polling jitter looked like dropped frames; the pipeline now accumulates the sample period and
+  wraps on overflow.
+- **Diagnostics.** `WHO_AM_I` is printed at boot, recovery attempts are counted, FIFO statistics
+  appear in `status`, and `tests/diag.py` walks three stages when no data arrives.
+  `tests/shake_test.py` drives a shake stress test from the host side.
+- **Device page opens in about 0.2 s** (was about 2 s): the local IPv4 lookup runs in the background
+  instead of blocking the UI thread.
+- The serial console keeps LF line endings (`sdkconfig.defaults`), so binary frames are no longer
+  corrupted by CRLF translation.
+
 ### 2.4.0 — 2026-12-14
 
 Repository consolidation and a move to Linux. One repository, English names and docs, nothing in the

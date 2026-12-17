@@ -10,6 +10,16 @@ __pycache__/
 build/
 dist/
 
+# ESP-IDF 生成物（原本写在 firmware/esp32/.gitignore，现统一到根）
+# 这几个文件由 idf.py 生成，换台机器重新 build 即可，不进仓库
+firmware/esp32/sdkconfig
+firmware/esp32/sdkconfig.old
+firmware/esp32/managed_components/
+firmware/esp32/dependencies.lock
+
+# 实时采集自动保存的数据（体积大、本机数据，不上传）
+imu_datas/
+
 # 备份与临时文件
 *.bak
 *.bak_*
@@ -23,6 +33,9 @@ dist/
 .vscode/
 .idea/
 *.swp
+.claude/
+.cursor/
+.cluade/
 
 # EIM 生成的本机工具链配置（里面是绝对路径，换机器就失效）
 firmware/esp32/eim_config.toml

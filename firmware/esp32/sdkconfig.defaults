@@ -24,3 +24,7 @@ CONFIG_LITTLEFS_MAX_PARTITIONS=3
 CONFIG_LITTLEFS_CACHE_SIZE=512
 CONFIG_LITTLEFS_READ_SIZE=128
 CONFIG_LITTLEFS_WRITE_SIZE=128
+
+# stdout is shared by the console (text) and the binary USB stream:
+# keep LF so binary samples are never rewritten to CR LF in flight.
+CONFIG_NEWLIB_STDOUT_LINE_ENDING_LF=y

@@ -5,6 +5,7 @@
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_check.h"
+#include "esp_system.h"
 
 static const char *TAG = "data_pipeline";
 
@@ -36,6 +37,10 @@ static volatile uint32_t s_total_samples = 0;
 static volatile uint32_t s_usb_drops = 0;
 static volatile uint32_t s_wifi_drops = 0;
 static volatile uint32_t s_storage_drops = 0;
+/* 传感器自恢复：FIFO 读死循环被新防护拦住后，靠这些计数决定重置还是重启。 */
+static uint32_t s_last_stuck = 0;
+static uint32_t s_sensor_resets = 0;
+static uint32_t s_reset_fail = 0;
 
 static void IRAM_ATTR drdy_isr_cb(void *arg)
 {
@@ -55,6 +60,15 @@ static uint64_t s_usb_t0 = 0;
 static uint32_t s_usb_period = 0;
 static int64_t s_usb_arm_us = 0;
 static lsm6ds_raw_data_t s_fifo_batch[FIFO_BATCH];
+/* Running sample clock for the FIFO path. Each sample advances it by one
+ * period, so consecutive samples are always exactly period_us apart and the
+ * host's gap-based drop detector sees a continuous stream. The old code
+ * recomputed every timestamp from esp_timer_get_time() per batch, so polling
+ * jitter (measured ~21.9 ms per batch vs 19.8 ms of samples) showed up as
+ * fake dropped frames on the host. Real losses are reported separately via
+ * lsm6ds_fifo_overruns(). */
+static uint64_t s_fifo_ts = 0;
+static bool s_fifo_ts_valid = false;
 
 static void usb_flush(void)
 {
@@ -150,6 +164,7 @@ static void imu_acq_task(void *arg)
          * wait. The new ODR / range takes effect on the next iteration. */
         if (s_reconfig) {
             s_usb_count = 0;
+            s_fifo_ts_valid = false;   /* ODR may have changed: re-anchor the clock */
             vTaskDelay(pdMS_TO_TICKS(5));
             continue;
         }
@@ -164,6 +179,33 @@ static void imu_acq_task(void *arg)
 
         if (use_fifo) {
             int n = lsm6ds_fifo_read(s_imu, s_fifo_batch, FIFO_BATCH);
+
+            /* 传感器停答（读数全是无效 tag）时 read 会提前返回 0。这里重置
+             * 一次传感器：bypass → 重写配置 → continuous。连续失败说明连
+             * 寄存器都写不进去，直接重启整个芯片。 */
+            uint32_t stuck = lsm6ds_fifo_stuck_events(s_imu);
+            if (stuck != s_last_stuck) {
+                s_last_stuck = stuck;
+                s_sensor_resets++;
+                ESP_LOGW(TAG, "FIFO read stuck (%lu), re-initialising sensor",
+                         (unsigned long)stuck);
+                uint16_t odr = 0;
+                uint8_t afs = 0;
+                uint16_t gfs = 0;
+                lsm6ds_get_config(s_imu, &odr, &afs, &gfs);
+                s_fifo_ts_valid = false;   /* re-anchor after the reset */
+                s_usb_count = 0;
+                if (lsm6ds_apply_config(s_imu, odr, afs, gfs) != ESP_OK) {
+                    if (++s_reset_fail >= 3) {
+                        ESP_LOGE(TAG, "sensor unresponsive, restarting");
+                        esp_restart();
+                    }
+                } else {
+                    s_reset_fail = 0;
+                }
+                continue;
+            }
+
             if (n <= 0) {
                 if (s_usb_count > 0 &&
                     (esp_timer_get_time() - s_usb_arm_us) >= USB_BATCH_US) {
@@ -173,10 +215,15 @@ static void imu_acq_task(void *arg)
                 continue;
             }
             uint64_t now = (uint64_t)esp_timer_get_time();
+            if (!s_fifo_ts_valid) {
+                /* Anchor the running clock to wall time once, then advance it
+                 * strictly by period_us per sample. */
+                s_fifo_ts = now - (uint64_t)(n - 1) * period_us;
+                s_fifo_ts_valid = true;
+            }
             for (int i = 0; i < n; i++) {
-                uint64_t age = (uint64_t)(n - 1 - i) * period_us;
-                uint64_t ts = (now > age) ? (now - age) : 0;
-                publish_sample(&s_fifo_batch[i], ts, false, period_us);
+                publish_sample(&s_fifo_batch[i], s_fifo_ts, false, period_us);
+                s_fifo_ts += period_us;
             }
             continue;
         }
@@ -240,6 +287,19 @@ void data_pipeline_get_stats(data_pipeline_stats_t *out)
     out->usb_drops = s_usb_drops;
     out->wifi_drops = s_wifi_drops;
     out->storage_drops = s_storage_drops;
+    out->fifo_overruns = lsm6ds_fifo_overruns(s_imu);
+    out->fifo_level_max = lsm6ds_fifo_level_max(s_imu);
+    out->fifo_words_read = lsm6ds_fifo_words_read(s_imu);
+    out->fifo_tag_gyro = lsm6ds_fifo_tag_count(s_imu, 1);
+    out->fifo_tag_xl = lsm6ds_fifo_tag_count(s_imu, 2);
+    out->fifo_tag_other = out->fifo_words_read
+                        - out->fifo_tag_gyro - out->fifo_tag_xl;
+    out->fifo_invalid_tags = lsm6ds_fifo_invalid_tags(s_imu);
+    out->fifo_stuck_events = lsm6ds_fifo_stuck_events(s_imu);
+    out->sensor_resets = s_sensor_resets;
+    /* 每 3 ms 一次的 stuck 重置会把 WHO_AM_I 读爆，这里只在调用时读一次。 */
+    uint8_t who = 0;
+    out->who_am_i = (lsm6ds_read_who_am_i(s_imu, &who) == ESP_OK) ? who : 0xEE;
     out->usb_stream_enabled = s_usb_en;
     out->wifi_stream_enabled = s_wifi_en;
     out->storage_enabled = s_storage_en;
@@ -260,6 +320,7 @@ esp_err_t data_pipeline_apply_config(uint16_t odr_hz, uint8_t accel_fs_g,
         s_odr_hz = odr_hz;
         s_usb_count = 0;          /* never emit a packet mixing two configs */
         s_seq = 0;
+        s_fifo_ts_valid = false;  /* period changed: re-anchor the sample clock */
     }
 
     s_reconfig = false;

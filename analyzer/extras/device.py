@@ -7,6 +7,7 @@
 import os
 import re
 import subprocess
+import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -15,14 +16,14 @@ from analyzer.config import APP_VERSION, MIN_FW_VERSION
 from analyzer.imu.device import (
     IMU_ODR_STEPS, IMU_PROJECT_DEFAULT, ImuSdkConfig, imu_usbipd, imu_usbipd_busid,
 )
-from analyzer.imu.net import imu_list_ports, imu_local_ipv4
+from analyzer.imu.net import imu_list_ports, imu_local_ipv4_async
 from analyzer.imu.sources import imu_open_serial
 
 __all__ = ["ImuDevicePanel"]
 
 
 class ImuDevicePanel(tk.Frame):
-    """「设备配置」页：读写工程 sdkconfig + 调用 WSL 里的 ESP-IDF 构建烧写。"""
+    """「设备配置」页：读写工程 sdkconfig + 在线读写设备参数。"""
 
     def __init__(self, master, viewer=None):
         super().__init__(master, bg="#f5f5f5")
@@ -92,7 +93,7 @@ class ImuDevicePanel(tk.Frame):
         # 采样率和量程已挪到上面的「在线配置」：它们现在存在设备 NVS 里，
         # 在这里改 sdkconfig 是不会生效的，只会误导人。真正只能编译期改的是
         # 芯片型号和 SPI / INT1 这几个硬件项。
-        box1 = ttk.LabelFrame(wrap, text=" 硬件（编译期：改完要在 WSL 手动烧写） ",
+        box1 = ttk.LabelFrame(wrap, text=" 硬件（编译期：改完需重新编译烧录） ",
                               padding=10)
         box1.grid(row=1, column=0, sticky="nsew", padx=(0, 10), pady=(0, 8))
         self.cb_chip = ttk.Combobox(box1, width=20, state="readonly",
@@ -484,7 +485,7 @@ class ImuDevicePanel(tk.Frame):
             messagebox.showwarning(
                 "Wi-Fi 在线配置",
                 "没读到 Wi-Fi 配置——固件可能还是旧版（没有 wifi 命令）。\n"
-                "需要先在 WSL 里构建烧写一次新版固件。", parent=self)
+                "需要先重新编译烧录一次新版固件（根目录运行 .\\scripts\\idf.ps1 flash）。", parent=self)
             self._log("[Wi-Fi] wifi 无响应：%r" % data[-200:])
             return
         self.var_wifi.set(bool(cfg["en"]))
@@ -562,23 +563,52 @@ class ImuDevicePanel(tk.Frame):
             messagebox.showerror("打开目录", str(e), parent=self)
 
     def _fill_local_ip(self):
-        ips = imu_local_ipv4(force=True)   # 用户主动点「用本机 IP」，取最新值
-        if not ips:
-            messagebox.showinfo("本机 IP", "没取到本机 IPv4，请手动填写", parent=self)
-            return
-        self.sp_ip.delete(0, "end")
-        self.sp_ip.insert(0, ips[0])
-        self._update_ip_hint()
+        # 用户主动点「用本机 IP」：强制刷新，但同样走后台线程，别卡按钮 2 秒
+        def done(ips):
+            def apply():
+                if not ips:
+                    messagebox.showinfo("本机 IP", "没取到本机 IPv4，请手动填写",
+                                        parent=self)
+                    return
+                self.sp_ip.delete(0, "end")
+                self.sp_ip.insert(0, ips[0])
+                self._update_ip_hint()
+            try:
+                self.after(0, apply)
+            except Exception:                           # noqa: BLE001
+                pass
+        imu_local_ipv4_async(done, force=True,
+                             pending=lambda: self._update_ip_hint())
 
     def _update_ip_hint(self):
-        ips = imu_local_ipv4()
-        try:
-            self.lbl_local_ip.configure(
-                text="本机 IP：%s　（设备的「目标主机 IP」要填这里）"
-                     % ("、".join(ips) if ips else "未取到"))
-        except Exception:                               # noqa: BLE001
-            pass
-        return ips[0] if ips else "?"
+        """本机 IP 提示：缓存命中直接填，缓存过期走后台线程，绝不卡 UI。
+
+        原来这里同步调 imu_local_ipv4()，Windows 上首次要起 PowerShell 跑
+        Get-NetIPAddress，实测 2.35 s——「设备配置」页打开慢就是它。现在
+        页面先显示「检测中…」，查完再用 after 搬回主线程回填。
+        """
+        def paint(ips):
+            try:
+                self.lbl_local_ip.configure(
+                    text="本机 IP：%s　（设备的「目标主机 IP」要填这里）"
+                         % ("、".join(ips) if ips else "未取到"))
+            except Exception:                           # noqa: BLE001
+                pass
+
+        def pending():
+            try:
+                self.lbl_local_ip.configure(text="本机 IP：检测中…")
+            except Exception:                           # noqa: BLE001
+                pass
+
+        def done(ips):
+            # callback 在后台线程里被调用，控件操作必须回主线程
+            try:
+                self.after(0, lambda: paint(ips))
+            except Exception:                           # noqa: BLE001
+                pass
+
+        imu_local_ipv4_async(done, pending=pending)
 
     def _load_config(self, silent=False):
         path = self._sdk_path()
@@ -674,7 +704,8 @@ class ImuDevicePanel(tk.Frame):
         messagebox.showinfo(
             "配置已写入",
             "已更新 sdkconfig。\n\n"
-            "芯片 / SPI / INT1 / USB 是编译期配置，要在 WSL 里手动构建烧写才生效。\n\n"
+            "芯片 / SPI / INT1 / USB 是编译期配置，要在电脑上重新编译烧录才生效"
+            "（仓库根目录运行 .\\scripts\\idf.ps1 flash monitor）。\n\n"
             "采样率 / 量程 用「在线配置」下发，Wi-Fi 参数用 Wi-Fi 区的"
             "「下发到设备」，都不用烧写（已存入设备 NVS）。",
             parent=self)
