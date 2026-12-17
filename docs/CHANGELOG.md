@@ -31,6 +31,20 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.3 — 2026-12-17 · click pass heatmap cells to filter offset plots
+
+`APP_VERSION` 2.6.2 → **2.6.3**. No firmware change.
+
+- **Clicking a cell in the 探点达标图 (point pass heatmap) now switches the 坐标 (coordinate) filter.**
+  The scatter plot, distribution histogram and detail table above refresh to that point, while the
+  heatmap itself keeps showing all points (so you can click straight to another cell). The selected
+  cell gets a white + amber outline, and hovering a coloured cell shows a hand cursor.
+- **「3点取中位」 still applies.** The heatmap judges points from all data with the same rule as the
+  tables, whether the median mode is on or off.
+- **「每点最多块」 defaults to 0 (全部算完).** Previously it started at 20 and sampled blocks per
+  point; you no longer need to clear the field every launch. Enter a positive number to cap or
+  sample again.
+
 ### 2.6.2 — 2026-12-17 · stat table double-click jumps
 
 `APP_VERSION` 2.6.1 → **2.6.2**. No firmware change.
