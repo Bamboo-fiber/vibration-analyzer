@@ -228,7 +228,8 @@ class StatPageMixin:
                 "    右边表格立刻换成该测点所有块的数值，按大小排序\n"
                 "    （SNR 视图按 SNR、数值视图按撞击峰、SG 视图按台阶信噪比），\n"
                 "    再点同一格翻转升序 / 降序，点「← 汇总」回到按测点汇总。\n"
-                "    分布表里双击一行会跳到那一块。")
+                "    分布表里双击一行会跳到那一块：切到「波形」页看这一条，\n"
+                "    计算页也跟到同一条。")
 
         tk.Label(r1, text="对齐：", background=BAR_BG,
                  font=F).pack(side=tk.LEFT, padx=(10, 0))
@@ -3463,7 +3464,10 @@ class StatPageMixin:
 
 
     def _stat_tree_activate(self, _event=None):
-        """双击表格：汇总模式跳到该测点，分布模式跳到那一块，当前测点跳该次采集。"""
+        """双击表格：汇总模式跳到该测点，分布模式跳到那一块，当前测点跳该次采集。
+
+        跳完落到「波形」页看这一条（和筛选 / 偏移页双击一致），计算页也停在同一条。
+        """
         if self.log is None:
             return
         sel = self.stat_tree.selection()
@@ -3481,20 +3485,38 @@ class StatPageMixin:
                 idx = int(rp[pos].get("idx", -1))
                 if not (0 <= idx < self.log.n_blocks):
                     return
-                blk = self.log.block_meta(idx)
-                pts = [p["point"] for p in self.log.points]
-                if blk.get("point") in pts:
-                    self._goto_point_pos(pts.index(blk["point"]))
-                self.set_sample(blk.get("sample") or 1)
+                # 直接按全局块号定位：不用「先回测点再找第几次」绕一圈
+                # （不同测点的第 N 次不是同一个块，绕一圈容易落错）
+                self._goto_block(idx)
             elif self.stat_mode_var.get() == "当前测点":
                 self.set_sample(int(float(vals[0])))
             else:
                 pno = int(float(vals[0]))
                 pts = [p["point"] for p in self.log.points]
-                if pno in pts:
-                    self._goto_point_pos(pts.index(pno))
+                if pno not in pts:
+                    return
+                self._goto_point_pos(pts.index(pno))
+            self._stat_after_jump()
         except (ValueError, IndexError, TypeError, tk.TclError):
             return
+
+    def _stat_after_jump(self):
+        """双击统计表跳完：切到波形页，并让计算页也停在同一条。
+
+        计算页平时跟「自动刷新」走（默认勾着，换块时已经重画过）；
+        那个勾去掉后它就不动了，双击一行是明确要看这一条 —— 不管勾没勾都补画一次。
+        """
+        cp = getattr(self, "calc_panel", None)
+        if cp is not None:
+            try:
+                if not cp.follow_var.get():
+                    cp.plot()
+            except (AttributeError, tk.TclError):
+                pass
+        try:
+            self.nb.select(self.page_wave)
+        except (tk.TclError, AttributeError):
+            pass
 
 
     # ---- 导出 / 与计算页同步 ----

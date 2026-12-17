@@ -31,6 +31,20 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.2 — 2026-12-17 · stat table double-click jumps
+
+`APP_VERSION` 2.6.1 → **2.6.2**. No firmware change.
+
+- **Double-clicking a row in the statistics table now opens that record on the 波形 (Waveform) tab.**
+  Before, the click only changed the current block while the window stayed on the statistics tab, so
+  nothing appeared to happen. The per-point distribution table ("测点 … 按 SNR 降序") now jumps to the
+  block by its global block index — the old "point → sample number" round trip could land on the same
+  sample number of a different point. The 当前测点 table jumps to that sample and the summary table
+  to that point's first block, all ending on the Waveform tab.
+- **The 计算 (Calculate) tab follows the same click.** Its 自动刷新 box used to be the only path to a
+  repaint; with the box unchecked it stayed on the previous block. A double-click now repaints it on
+  the clicked block regardless of the box.
+
 ### Unreleased — presbuf 无坐标日志
 
 - **New log format `presbuf`.** Blocks are separated by `##################` lines and carry `ref_time` / `imu_sensor` / `imu_time` / `accel_x..z` (no `=== probe at X=, Y= ===` header, no coordinates). `analyzer/data` now detects and indexes it as `PresbufLog` (subclass of `ProbeLog`, `fmt="presbuf"`): all blocks belong to point 1 and are numbered 1..N in file order, so every block is shown by the existing sample spinner / mouse wheel. Folder mode keys each file as its own point; missing axes (gx/gy/gz) are hidden in the UI, and `cs1237` strain blocks are parsed when present. The time page skips this format (no `ref_tick` / `t_z`).

@@ -233,6 +233,45 @@ def main():
         counts.append((name, n, time.time() - t0))
         print("  %-6s 控件 %4d  %.2fs" % (name, n, time.time() - t0))
 
+    def _stat_dblclick():
+        """统计页分布表双击一行：跳到波形页看这一块，计算页也跟到同一条。"""
+        by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}
+        nb.select(by_name["计算"])
+        root.update()
+        cp = getattr(win, "calc_panel", None)
+        assert cp is not None, "计算页没建起来"
+        cp.follow_var.set(False)            # 关掉自动刷新也必须跟着跳
+        nb.select(by_name["统计"])
+        root.update()
+        win._stat_go(force=True)
+        t_start = time.time()
+        while getattr(win, "_stat_busy", False) and time.time() - t_start < 30:
+            root.update()
+            time.sleep(0.02)
+        assert not win._stat_busy, "统计没算完"
+        win._goto_point_pos(0)              # 先停在第一块，双击才看得出跳走
+        root.update()
+        win._stat_pick = (75.0, 145.0)      # 第三块（x=75）那个测点
+        win._stat_pick_log = win.log
+        # 这份合成日志的应变片台阶不满足判据，会整批被剔；切「全部记录」才能看表
+        win.stat_scope_var.set("全部记录")
+        win._stat_render()
+        root.update()
+        kids = win.stat_tree.get_children()
+        assert kids, "分布表没有行"
+        win.stat_tree.selection_set(kids[-1])
+        win._stat_tree_activate()
+        root.update()
+        assert win.cur_idx == 2, "没跳到第三块：cur_idx=%s" % win.cur_idx
+        assert str(nb.select()) == str(win.page_wave), "没切到波形页"
+        assert "第 3/3 条" in win.pos_var.get(), win.pos_var.get()
+        title = cp.ax.get_title()
+        assert "测点 3/3" in title, "计算页没跟过去：" + title
+        return "块 %d → %s" % (win.cur_idx + 1,
+                               title.split("——")[-1].strip())
+
+    check("统计表双击定位", _stat_dblclick)
+
     print("[5] 汇总")
     figs = [o for o in gc.get_objects()
             if o.__class__.__name__ == "Figure"]
