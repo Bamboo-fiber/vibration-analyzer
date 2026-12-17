@@ -6,6 +6,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# 本机虚拟环境（每台机器自己建，不进仓库）
+.venv/
+
 # PyInstaller 构建产物
 build/
 dist/

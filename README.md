@@ -13,7 +13,7 @@ Python + Tkinter + NumPy + Matplotlib。**开发、运行、打包、固件编�
 
 
 ```
-vibration-analyzer/                 ← 仓库根（本机 E:\MY_LAB\VIBRATION_ANALYZER，须为纯英文路径）
+vibration-analyzer/                 ← 仓库根（clone 下来的目录，路径须为纯英文，盘符随意）
 ├── analyzer/                       ← 上位机：全部 Python 代码
 │   ├── main.py                     ← 唯一入口（打包的就是它）
 │   ├── app.py                      ← 主窗口 AnalyzerWindow（只拼装，41 行）
@@ -30,7 +30,9 @@ vibration-analyzer/                 ← 仓库根（本机 E:\MY_LAB\VIBRATION_A
 ├── imu_datas/                      ← 实时采集自动保存的 CSV（本机数据，已被 .gitignore 忽略）
 ├── docs/                           ← manual.html（英文使用说明）、CHANGELOG.md
 ├── vibration-analyzer.spec         ← 唯一打包配置（版本号自动读 config.py）
-└── vibration-analyzer.ico          ← 图标（Windows 构建时才用）
+├── vibration-analyzer.ico          ← 图标（Windows 构建时才用）
+├── requirements.txt                ← 上位机运行依赖（numpy、matplotlib）
+└── requirements-build.txt          ← 打包依赖（含 pyinstaller）
 ```
 
 改哪一块就只开哪个文件：
@@ -107,7 +109,10 @@ SNR    = 撞击峰 / 噪声
 
 ---
 
-## 命令速查（都在仓库根目录 `E:\MY_LAB\VIBRATION_ANALYZER` 执行）
+## 命令速查（在仓库根目录执行）
+
+> 下面都用相对路径，不绑定盘符或用户名。先把终端切到你 clone 下来的仓库根目录即可：
+> `cd D:\your\path\vibration-analyzer`（PowerShell）。
 
 | 要做的事 | 命令 | 作用对象 |
 |---|---|---|
@@ -127,30 +132,57 @@ SNR    = 撞击峰 / 噪声
 
 ## 快速开始（Windows）
 
-> **路径必须是纯英文**（如 `E:\MY_LAB\VIBRATION_ANALYZER`）。放在中文目录（包括桌面 `桌面`）或 OneDrive 同步目录下，ESP-IDF 的 `ccache` 会直接崩：
-> `ccache: filesystem error: Cannot convert character sequence: Illegal byte sequence`。
+### 环境准备
 
-运行源码：
+需要 **Windows 10/11** 和 **Python 3.10+**（官网安装包自带 `tkinter`，无需另装）。建议用 `py -3` 或 `python` 启动器，命令里把 `py` 换成你机器上可用的 `python` 即可。
+
+> **路径必须是纯英文**（如 `D:\work\vibration-analyzer`）。放在中文目录（包括桌面 `桌面`）或 OneDrive 同步目录下，ESP-IDF 的 `ccache` 会直接崩：
+> `ccache: filesystem error: Cannot convert character sequence: Illegal byte sequence`。
+> 上位机本身对中文路径没那么敏感，但 ESP-IDF 编译和整个仓库共用这个约束，统一用英文路径最省事。
+
+### 1. 创建虚拟环境并安装依赖
+
+`.venv/` 属于**本机环境，不进 Git**（已在 `.gitignore` 里忽略）。每台电脑 / 每次重新 clone 后都要自己建一次，不要从别的机器拷过来。
 
 ```powershell
-cd E:\MY_LAB\VIBRATION_ANALYZER
-py -m venv .venv
-.\.venv\Scripts\pip install numpy matplotlib
+cd D:\your\path\vibration-analyzer        # 换成你 clone 的仓库根目录
+py -m venv .venv                           # 只建一次；Python 3.10+
+.\.venv\Scripts\python -m pip install --upgrade pip
+.\.venv\Scripts\python -m pip install -r requirements.txt        # 运行所需：numpy、matplotlib
+```
+
+需要打 exe 时再装打包依赖：
+
+```powershell
+.\.venv\Scripts\python -m pip install -r requirements-build.txt  # 额外装 pyinstaller
+```
+
+仓库根的两个清单文件：
+
+| 文件 | 内容 | 用途 |
+|---|---|---|
+| `requirements.txt` | `numpy`、`matplotlib` | 运行上位机必需（数组/FFT 与绘图，matplotlib 的 `TkAgg` 后端会用到 Pillow 等子依赖，由 pip 自动装） |
+| `requirements-build.txt` | `-r requirements.txt` + `pyinstaller` | 打包 `.exe` 时需要；只运行源码可以不装 |
+
+> 装好后统一用 `.\.venv\Scripts\python ...` 执行，不要直接用系统 `python`，否则可能缺库或版本不一致。`pyserial` **不需要装**，串口直接用系统 API（见「依赖」一节）。
+
+### 2. 运行源码
+
+```powershell
 .\.venv\Scripts\python -m analyzer.main                  # 空窗口
 .\.venv\Scripts\python -m analyzer.main path\to.log      # 直接打开日志或文件夹
 ```
 
-打包（出 exe）：
+### 3. 打包（出 exe）
 
 ```powershell
-.\.venv\Scripts\pip install pyinstaller
 .\.venv\Scripts\python scripts\build.py --clean
 # 产物：dist\vibration-analyzer_v<版本>.exe
 ```
 
 版本号只在 `analyzer/config.py` 改一处，产物名会跟着变。PyInstaller 只为本机平台打包：同一份 spec 在 Windows 出 `.exe`，在 Linux 出 ELF（`scripts/deploy.py` 里两条分支都保留着）。
 
-自检：
+### 4. 自检
 
 ```powershell
 .\.venv\Scripts\python tests\smoke.py
@@ -160,10 +192,14 @@ py -m venv .venv
 
 ### 依赖
 
-- Python 3.10+
-- `numpy`、`matplotlib`
-- `tkinter`（Linux 需 `python3-tk`）
-- `pyserial` — **不用装**。串口走 `os.open()`，POSIX 用 termios，Windows 用 DCB
+| 依赖 | 版本 | 说明 |
+|---|---|---|
+| Python | 3.10+ | 官方 Windows 安装包已带 `tkinter`；Linux 需另装 `python3-tk` |
+| `numpy` | `>=1.24` | 全部算法与实时缓冲；见 `requirements.txt` |
+| `matplotlib` | `>=3.7` | 所有曲线/频谱/热力图，后端 `TkAgg`；见 `requirements.txt` |
+| `pyinstaller` | `>=6.0` | 仅打包 exe 时用；见 `requirements-build.txt` |
+| `tkinter` | 随 Python | 界面框架 |
+| `pyserial` | — | **不用装**。串口走 `os.open()`，POSIX 用 termios，Windows 用 DCB |
 
 ---
 
@@ -174,12 +210,80 @@ py -m venv .venv
 | | |
 |---|---|
 | 仓库 | <https://github.com/Bamboo-fiber/vibration-analyzer>（上下位机同仓） |
-| 本地路径 | `E:\MY_LAB\VIBRATION_ANALYZER\firmware\esp32` |
+| 源码目录 | 仓库内 `firmware/esp32/`（不绑定本机盘符） |
 | 芯片 | ESP32-S3（原生 USB-Serial-JTAG + Wi-Fi） |
-| 工具链 | ESP-IDF v5.4.5，激活脚本 `C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1` |
+| 工具链 | ESP-IDF v5.4.5；默认激活脚本 `C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1`（装在别处就改 `scripts/idf.ps1` 顶部的 `$idfProfile`） |
 | 固件版本 | `main/main.c` 的 `FW_VERSION`，当前 **2.4.0** |
 
 上位机只认兼容下限 `MIN_FW_VERSION`（`analyzer/config.py`，当前 `"2.3.3"`）：低于它才提示重烧，上位机单独升补丁版不会误报。
+
+### 固件架构（软件分层与任务）
+
+固件是一个 ESP-IDF 工程，按职责拆成 5 个本地组件 + `main`，数据单向流动：**传感器 → 采集任务 → 环形缓冲 → 三个出口任务**。慢速出口（Wi-Fi、Flash）不会卡住采样节奏。
+
+```
+ IMU1 (SPI2) ─┐
+              ├─► imu_acq (Core1, 最高优先级采集任务)
+ IMU2 (SPI3) ─┘        │  FIFO 批量读 + 时间轴/序号/丢帧统计 + 温度 1 Hz
+                       ├──► usb ringbuf  (按可用堆动态 64–256 KB) ─► usb_stream (Core0, prio 5) ─► USB Serial/JTAG stdout
+                       ├──► wifi ringbuf (16 KB)                  ─► wifi_udp   (Core0, prio 5) ─► UDP 批量包
+                       └──► storage ringbuf (32 KB)               ─► flash_logger (Core0, prio 4) ─► LittleFS /storage
+ 上位机命令 ──► cmd_console (Core0, prio 3) ──► NVS 配置 / 流开关 / 状态查询 / probe
+ 状态显示   ◄── oled (Core0, prio 1，只读 volatile 状态与温度，不碰 SPI)
+```
+
+#### 目录与组件
+
+| 路径 | 组件 | 职责 |
+|---|---|---|
+| `main/main.c` | 入口 | 启动顺序、NVS 配置加载、命令控制台、心跳时间戳、OLED 任务、`FW_VERSION` |
+| `components/lsm6ds/` | 传感器驱动 | LSM6DSO/DS3/DSV 的 SPI 初始化、量程/ODR 配置、FIFO 批量读取、WHO_AM_I、温度、DRDY 中断（可选）、读死自恢复 |
+| `components/data_pipeline/` | 采集管线 | Core1 采集任务、双传感器独立上下文、三路 ringbuffer 路由、USB/Wi-Fi 封包、序号与丢帧/溢出统计、重配时暂停采样 |
+| `components/transport/` | 传输出口 | `usb_stream.c`：把 USB ringbuffer 写到 stdout；`wifi_udp.c`：STA 连接、断线重连、按批发送 UDP |
+| `components/storage/` | 本地记录 | `flash_logger.c`：LittleFS 挂载 `/storage`，按阈值攒批写文件，开始/停止记录 |
+| `components/oled/` | 状态屏 | SSD1306/SSD1315 I2C 驱动，显示 BOOT / IDLE / REC / 温度 / HOST LINKED，整帧缓冲后一次刷新 |
+| `main/Kconfig.projbuild` | 编译期配置 | 引脚、SPI 主机、量程、ODR、Wi-Fi 默认值、OLED、Flash 刷新阈值 |
+| `main/idf_component.yml` | 托管依赖 | 仅 `joltwallet/littlefs`（其余用 ESP-IDF 内置驱动） |
+| `partitions.csv` | 分区表 | 应用分区 + `storage` LittleFS 数据分区 |
+| `sdkconfig.defaults` | 默认配置 | 首次 build 时的默认项；`sdkconfig` 是本机生成物，不进仓库 |
+| `tools/*.py` | 调试脚本 | `imu_receiver.py`（USB 收包调试）、`imu_studio.py`（简易上位机） |
+
+#### 任务表
+
+| 任务 | 核心 | 优先级 | 栈 | 说明 |
+|---|---|---:|---:|---|
+| `imu_acq` | Core 1 | `configMAX_PRIORITIES - 2` | 4096 | 唯一直接读 SPI/FIFO 的任务；轮询两颗传感器，按批次封包并投递到三路 ringbuffer；顺带 1 Hz 读温度 |
+| `usb_stream` | Core 0 | 5 | 4096 | 阻塞等 USB ringbuffer，取到整包即 `fwrite` 到 stdout；`stream usb on/off` 控制开关 |
+| `wifi_udp` | Core 0 | 5 | 4096 | 维持 Wi-Fi STA 连接，攒够 `batch_frames` 帧发一个 UDP 包；重配置凭据时先断开再重连 |
+| `flash_logger` | Core 0 | 4 | 4096 | 按 `flush_bytes` 攒批写 LittleFS，停止记录时立即 flush |
+| `cmd_console` | Core 0 | 3 | 4096 | 从 `stdin` 读命令行（USB Serial/JTAG 共享口），解析并修改运行配置 / NVS |
+| `oled` | Core 0 | 1 | 3072 | 最低优先级，仅当状态变化或 1 Hz 时刷新；只读 `volatile` 数据，不占 SPI |
+
+设计要点：
+
+- **采集与传输解耦**：`imu_acq` 只做 FIFO 读和内存拷贝，写盘、发 Wi-Fi、发 USB 各自有独立 ringbuffer 和任务；USB 缓冲按开机可用堆动态决定大小（上限 256 KB，下限 64 KB，分配失败逐次折半），避免小堆板子开局 `ESP_ERR_NO_MEM` 重启循环。
+- **双 IMU 独立总线**：IMU1 固定 `SPI2`（默认 SCLK/MOSI/MISO/CS = 12/11/13/10），IMU2 用独立 `SPI3`（39/40/41/42），各自一套上下文和 FIFO 批次，互不抢总线；两颗共用 ODR 和量程配置（NVS 一套）。第二颗初始化失败或 WHO_AM_I 不应答只会降级为单颗，不阻塞第一颗。
+- **运行期重配**：`cfg set` / `wifi set` 走 NVS 持久化（命名空间 `imu_cfg`），重配期间采集任务暂停采样，避免跨配置读到半帧数据；重启后仍生效，不需要重新烧写。
+- **流与日志共口**：控制台和二进制流共用 USB Serial/JTAG，所以 `ping` 故意不回显；`status` 读的是缓存的 WHO_AM_I，避免和采集任务争 SPI 总线。
+- **时间轴与丢帧**：FIFO 路径用累加采样时钟生成时间戳（每次 +period），避免轮询抖动被误判成丢帧；真实丢帧/溢出单独计数。
+
+#### 启动流程（`app_main`）
+
+1. `nvs_flash_init()` → `esp_netif_init()` → 创建默认事件循环
+2. `cfg_load_nvs()`：读 NVS 里的 ODR / 量程 / Wi-Fi，没有则用 Kconfig 默认值
+3. 初始化 IMU1（SPI2）；若编译开启 `CONFIG_IMU2_ENABLE`，再初始化并探测 IMU2（SPI3），失败则释放句柄降级为单颗
+4. `data_pipeline_init()` 创建三路 ringbuffer，`data_pipeline_start()` 在 Core1 启动 `imu_acq`（若接了 DRDY 再注册中断）
+5. `flash_logger_init()` 挂载 LittleFS（失败自动格式化）
+6. `usb_stream_start()` 启动 USB 输出
+7. `wifi_apply()` 按 NVS 配置决定是否启动 Wi-Fi UDP
+8. 启动 `cmd_console` 任务，最后尝试 `oled_init()` 并启动 `oled` 任务（失败只告警）
+
+#### 两种帧格式
+
+| 用途 | 结构 | 说明 |
+|---|---|---|
+| USB 实时流（紧凑批量包） | 16 B 头 `magic 2B + count 2B + t0_us 8B + period_us 4B` + `N × 12 B` 样本 | 样本顺序 `gyro xyz + accel xyz`（int16 小端）；IMU1 magic `A5 5A`，IMU2 `A6 6A` |
+| Wi-Fi UDP / Flash 记录（定长帧） | 32 B：`magic AA 55 + seq 2B + ts_us 8B + gyro 6B + accel 6B + flags 2B + crc16 2B + reserved 4B` | `crc16` 覆盖前 26 字节；`reserved` 在固件 2.4.0 起用于携带传感器编号 |
 
 ### 硬件接线（双 IMU + OLED 状态屏）
 
@@ -227,6 +331,7 @@ py -m venv .venv
 命令见上方「命令速查」：在仓库根目录跑 `.\scripts\idf.ps1 build` / `flash monitor` 即可，不用先 `cd` 进固件目录，也不用管当前是 conda 还是 .venv（脚本会自动激活 IDF 环境并带上 `-C firmware\esp32`，默认端口 COM5）。手动执行效果相同：
 
 ```powershell
+# ESP-IDF 装在默认路径 C:\Espressif 时；装到别处换成你自己的 PowerShell_profile.ps1
 . 'C:\Espressif\tools\Microsoft.v5.4.5.PowerShell_profile.ps1'
 idf.py -C firmware\esp32 build
 idf.py -C firmware\esp32 -p COM5 flash monitor
