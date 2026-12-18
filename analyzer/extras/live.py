@@ -13,7 +13,7 @@ import threading
 import time
 import numpy as np
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import messagebox, ttk
 
 from analyzer.ui import mpl as _mpl
 
@@ -194,6 +194,8 @@ class ImuLivePanel(tk.Frame):
         self._starting = False
         self._closing = False
         self._start_gen = 0         # 连接请求代号：停止时 +1，过期的后台结果直接作废
+        self._pending_record = False    # 正在连接时用户又点了「采集数据」：连上后直接落盘
+        self._display_on = False        # 「显示波形」启动的观察模式；停止采集后继续显示
         self._skip_first_drops = False  # 串口启动后第一批的断档是停流问量程造成的，不算丢帧
         self._rebuilding = False        # 正在整图重建（主线程占 GIL，采集线程会被饿住）
         self._drops_rebuild = 0         # 整图重建期间丢的帧数（主动操作造成，单独记）
@@ -298,16 +300,18 @@ class ImuLivePanel(tk.Frame):
         lab(self.tail, "时间窗", pad=(0, 0))
         ttk.Spinbox(self.tail, from_=1, to=120, width=5,
                     textvariable=self.window_s).pack(side=tk.LEFT, padx=(4, 12))
-        # 单一开关：「采集数据」↔「停止采集」。进入实时页只显示界面、
-        # 不自动开串口/采集；点了才开始，再点同一个按钮停止。
-        self.btn_capture = ttk.Button(self.tail, text="采集数据",
-                                      command=self._on_capture_click)
-        self.btn_capture.pack(side=tk.LEFT, padx=(4, 4))
-        ttk.Button(self.tail, text="清空", command=self._clear).pack(
-            side=tk.LEFT, padx=4)
-        self.btn_rec = ttk.Button(self.tail, text="存 CSV…",
-                                  command=self._toggle_record)
-        self.btn_rec.pack(side=tk.LEFT, padx=4)
+        # 三个按钮：显示波形（显示中变「清空」）/ 采集数据（记录中变「停止采集」）
+        # / 退出实时。进入实时页只显示界面，不自动开串口。
+        self.btn_show = ttk.Button(self.tail, text="显示波形",
+                                   command=self._on_show_click)
+        self.btn_show.pack(side=tk.LEFT, padx=(4, 4))
+        self.btn_capture = tk.Button(
+            self.tail, text="采集数据", command=self._on_capture_click,
+            width=8, padx=4, pady=1, relief="raised", bd=1,
+            bg="#f0f0f0", fg="#222222",
+            activebackground="#dcdcdc", activeforeground="#222222",
+            font=(UI_FONT, 9), cursor="hand2")
+        self.btn_capture.pack(side=tk.LEFT, padx=4)
         if self.on_exit is not None:
             ttk.Button(self.tail, text="退出实时", command=self.on_exit).pack(
                 side=tk.LEFT, padx=(10, 4))
@@ -1360,23 +1364,76 @@ class ImuLivePanel(tk.Frame):
         return None
 
     def _sync_capture_btn(self):
-        """按钮文案跟着采集状态走：空闲「采集数据」，采集中/连接中「停止采集」。"""
-        active = bool(self.collecting or self._starting)
-        self.btn_capture.configure(text="停止采集" if active else "采集数据")
+        """同步「显示波形/清空」和「采集数据/停止采集」两个按钮的状态。"""
+        self.btn_show.configure(text="清空" if self.collecting else "显示波形")
+        active = bool(self.recording or (self._starting and self._pending_record))
+        if active:
+            self.btn_capture.configure(
+                text="停止采集", bg="#d9534f", fg="white",
+                activebackground="#c9302c", activeforeground="white")
+        else:
+            self.btn_capture.configure(
+                text="采集数据", bg="#f0f0f0", fg="#222222",
+                activebackground="#dcdcdc", activeforeground="#222222")
 
-    def _on_capture_click(self):
-        """同一个按钮切换开始 / 停止采集。"""
-        if self.collecting or self._starting:
-            self._stop()
+    def _on_show_click(self):
+        """「显示波形」：连接并持续刷新（不落盘）；显示中再点则清空图形。"""
+        if self.collecting:
+            self._clear()
+            return
+        if self._starting:
+            self._stop()             # 连接还没完成：再点一次取消
             return
         if self._closing:
             messagebox.showwarning("请稍候", "上一次采集还在收尾（串口正在释放），"
                                    "马上再点一次即可。", parent=self)
             return
-        self._start()
+        self._start(record=False)
 
-    def _start(self):
+    def _on_capture_click(self):
+        """「采集数据」：开始/停止把数据写入 CSV。"""
+        if self._closing:
+            messagebox.showwarning("请稍候", "上一次采集还在收尾（串口正在释放），"
+                                   "马上再点一次即可。", parent=self)
+            return
+        if self.recording:
+            self._stop_recording()
+            return
+        if self._starting:
+            if not self._pending_record:
+                # 正在连接「显示波形」：连上后直接开始写 CSV
+                self._pending_record = True
+                self._sync_capture_btn()
+                return
+            self._stop()             # 正在连接「采集数据」：再点一次取消
+            return
+        if self.collecting:
+            self._start_recording()
+            return
+        self._display_on = False
+        self._start(record=True)
+
+    def _start_recording(self):
+        """数据已经在显示中：立刻开始落盘，不打断显示。"""
+        if self.recording:
+            return
+        if not self._open_csv(os.path.join(
+                imu_data_dir(), "imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S"))):
+            return
+        self._sync_capture_btn()
+
+    def _stop_recording(self):
+        """停止写 CSV；若是从「显示波形」进入的，继续显示，否则一起停止。"""
+        if self.recording:
+            self._close_csv()
+        self._sync_capture_btn()
+        if not self._display_on and not self._closing:
+            self._stop()
+
+    def _start(self, record=True):
         mode = self.transport.get()
+        self._display_on = not record
+        self._pending_record = bool(record)
         self._refresh_scales()
         self._clear()
         self._last_rate_t = time.time()
@@ -1389,7 +1446,7 @@ class ImuLivePanel(tk.Frame):
             # 已经在采（没点过停止）：直接复用，别重新开串口
             if (self.serial_worker is not None and self.serial_worker.is_alive()
                     and self.serial_link is not None):
-                self._begin(mode)
+                self._begin(mode, self._pending_record)
                 return
             port = self.serial_port.get().strip()
             if not port:
@@ -1405,7 +1462,7 @@ class ImuLivePanel(tk.Frame):
             threading.Thread(target=self._start_serial_bg,
                              args=(port, self._start_gen), daemon=True).start()
             return
-        self._begin(mode)
+        self._begin(mode, self._pending_record)
 
     def _start_serial_bg(self, port, gen):
         """后台：开串口 → 跟固件核对量程 → 把结果丢回主线程。"""
@@ -1451,10 +1508,13 @@ class ImuLivePanel(tk.Frame):
             if gfs in IMU_GYRO_LSB_MDPS:
                 self.gyro_fs.set(gfs)
             self._refresh_scales()
-        self._begin("USB 串口")
+        self._begin("USB 串口", self._pending_record)
 
-    def _begin(self, mode):
+    def _begin(self, mode, record=None):
         """数据源已就绪（串口句柄已开、量程已核对），在主线程里真正开跑。"""
+        if record is None:
+            record = self._pending_record
+        self._pending_record = bool(record)
         self.collecting = True
         # 串口刚停流问过量程，第一批的序号断档是这次停流造成的，不算丢帧
         self._skip_first_drops = (mode == "USB 串口")
@@ -1480,9 +1540,9 @@ class ImuLivePanel(tk.Frame):
             self._sync_capture_btn()
             messagebox.showerror("无法开始采集", str(e), parent=self)
             return
-        # 点「采集数据」就同步落盘：自动在 imu_datas/ 里建一个带时间戳的
-        # CSV，停止采集时自动收尾。手动先点过「存 CSV…」的话保留手动选的那个。
-        if not self.recording:
+        # 只有「采集数据」模式才同步落盘：自动在 imu_datas/ 里建一个带时间戳的
+        # CSV，停止采集时自动收尾。「显示波形」只显示不写文件。
+        if record and not self.recording:
             self._open_csv(os.path.join(
                 imu_data_dir(), "imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S")))
         self._sync_capture_btn()
@@ -1490,16 +1550,18 @@ class ImuLivePanel(tk.Frame):
     def _stop(self, sync=False):
         self.collecting = False
         self._starting = False
+        self._pending_record = False
+        self._display_on = False
         self._start_gen += 1      # 让还在路上的后台连接结果作废
         hb, src = self.hb, self.source
         w, link = self.serial_worker, self.serial_link
         self.hb = self.source = None
         self.serial_worker = self.serial_link = None
-        # 界面立刻回位：join 三个线程最多能等 3 秒，不能让按钮卡在那儿
-        self._sync_capture_btn()
         # 停止采集 = 停止保存，文件在这里收尾（close 会把缓冲刷进磁盘）
         if self.recording:
             self._close_csv()
+        # 界面立刻回位：join 三个线程最多能等 3 秒，不能让按钮卡在那儿
+        self._sync_capture_btn()
 
         def work():
             # 心跳要先停：下面会关掉串口句柄，线程再往里写就报错了
@@ -1567,7 +1629,6 @@ class ImuLivePanel(tk.Frame):
             self._csv_path = path
             self._csv_rows = 0
         self.recording = True
-        self.btn_rec.configure(text="停止保存")
         return True
 
     def _close_csv(self):
@@ -1580,19 +1641,6 @@ class ImuLivePanel(tk.Frame):
                     pass
             self._csv_fh = None
             self._csv_w = None
-        self.btn_rec.configure(text="存 CSV…")
-
-    def _toggle_record(self):
-        if self.recording:
-            self._close_csv()
-            return
-        path = filedialog.asksaveasfilename(
-            parent=self, title="保存 IMU 采集数据", defaultextension=".csv",
-            filetypes=[("CSV", "*.csv")],
-            initialfile="imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S"))
-        if not path:
-            return
-        self._open_csv(path)
 
     def shutdown(self):
         try:
