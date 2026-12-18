@@ -298,11 +298,11 @@ class ImuLivePanel(tk.Frame):
         lab(self.tail, "时间窗", pad=(0, 0))
         ttk.Spinbox(self.tail, from_=1, to=120, width=5,
                     textvariable=self.window_s).pack(side=tk.LEFT, padx=(4, 12))
-        self.btn_start = ttk.Button(self.tail, text="开始采集", command=self._start)
-        self.btn_start.pack(side=tk.LEFT, padx=(4, 4))
-        self.btn_stop = ttk.Button(self.tail, text="停止", command=self._stop,
-                                   state="disabled")
-        self.btn_stop.pack(side=tk.LEFT, padx=4)
+        # 单一开关：「采集数据」↔「停止采集」。进入实时页只显示界面、
+        # 不自动开串口/采集；点了才开始，再点同一个按钮停止。
+        self.btn_capture = ttk.Button(self.tail, text="采集数据",
+                                      command=self._on_capture_click)
+        self.btn_capture.pack(side=tk.LEFT, padx=(4, 4))
         ttk.Button(self.tail, text="清空", command=self._clear).pack(
             side=tk.LEFT, padx=4)
         self.btn_rec = ttk.Button(self.tail, text="存 CSV…",
@@ -1359,6 +1359,22 @@ class ImuLivePanel(tk.Frame):
             return None
         return None
 
+    def _sync_capture_btn(self):
+        """按钮文案跟着采集状态走：空闲「采集数据」，采集中/连接中「停止采集」。"""
+        active = bool(self.collecting or self._starting)
+        self.btn_capture.configure(text="停止采集" if active else "采集数据")
+
+    def _on_capture_click(self):
+        """同一个按钮切换开始 / 停止采集。"""
+        if self.collecting or self._starting:
+            self._stop()
+            return
+        if self._closing:
+            messagebox.showwarning("请稍候", "上一次采集还在收尾（串口正在释放），"
+                                   "马上再点一次即可。", parent=self)
+            return
+        self._start()
+
     def _start(self):
         mode = self.transport.get()
         self._refresh_scales()
@@ -1382,10 +1398,9 @@ class ImuLivePanel(tk.Frame):
                                        parent=self)
                 return
             # 开串口 + 停流问量程最多一秒多，放后台线程，界面不能冻住
-            self.btn_start.configure(state="disabled")
-            self.btn_stop.configure(state="normal")
-            self.stat_run.set("正在连接 %s …" % port)
             self._starting = True
+            self._sync_capture_btn()
+            self.stat_run.set("正在连接 %s …" % port)
             self._start_gen += 1
             threading.Thread(target=self._start_serial_bg,
                              args=(port, self._start_gen), daemon=True).start()
@@ -1423,8 +1438,7 @@ class ImuLivePanel(tk.Frame):
                     link.close()
                 except Exception:                       # noqa: BLE001
                     pass
-            self.btn_start.configure(state="normal")
-            self.btn_stop.configure(state="disabled")
+            self._sync_capture_btn()
             self.stat_run.set("—")
             messagebox.showerror("无法开始采集", str(err), parent=self)
             return
@@ -1463,17 +1477,15 @@ class ImuLivePanel(tk.Frame):
                 self.source.start()
         except Exception as e:                          # noqa: BLE001
             self.collecting = False
-            self.btn_start.configure(state="normal")
-            self.btn_stop.configure(state="disabled")
+            self._sync_capture_btn()
             messagebox.showerror("无法开始采集", str(e), parent=self)
             return
-        # 点「开始采集」就同步落盘：自动在 imu_datas/ 里建一个带时间戳的
-        # CSV，停止时自动收尾。手动先点过「存 CSV…」的话保留手动选的那个。
+        # 点「采集数据」就同步落盘：自动在 imu_datas/ 里建一个带时间戳的
+        # CSV，停止采集时自动收尾。手动先点过「存 CSV…」的话保留手动选的那个。
         if not self.recording:
             self._open_csv(os.path.join(
                 imu_data_dir(), "imu_%s.csv" % time.strftime("%Y%m%d_%H%M%S")))
-        self.btn_start.configure(state="disabled")
-        self.btn_stop.configure(state="normal")
+        self._sync_capture_btn()
 
     def _stop(self, sync=False):
         self.collecting = False
@@ -1484,8 +1496,7 @@ class ImuLivePanel(tk.Frame):
         self.hb = self.source = None
         self.serial_worker = self.serial_link = None
         # 界面立刻回位：join 三个线程最多能等 3 秒，不能让按钮卡在那儿
-        self.btn_start.configure(state="normal")
-        self.btn_stop.configure(state="disabled")
+        self._sync_capture_btn()
         # 停止采集 = 停止保存，文件在这里收尾（close 会把缓冲刷进磁盘）
         if self.recording:
             self._close_csv()
