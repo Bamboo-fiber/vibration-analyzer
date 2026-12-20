@@ -523,7 +523,7 @@ class SpectrumPanel(tk.Frame):
             ax2 = None
         else:
             gs = _mpl.GridSpec(2, 1, figure=self.fig, height_ratios=[3.4, 1.0],
-                          left=0.085, right=0.99, top=0.94, bottom=0.10,
+                          left=0.085, right=0.99, top=0.88, bottom=0.10,
                           hspace=0.45)
             ax = self.fig.add_subplot(gs[0])
             ax2 = self.fig.add_subplot(gs[1], sharex=ax)
@@ -596,12 +596,30 @@ class SpectrumPanel(tk.Frame):
         if method != "amp":
             top = max(float(np.nanmax(r["y"])) for r in self._res.values()
                       if isinstance(r, dict) and "y" in r)
-            ax.set_ylim(top - 80, top + 6)
+            ax.set_ylim(top - 80, top + 12)
+        else:
+            # 幅值谱原先没设上界，主峰贴着轴顶时「26.0Hz」那行标注
+            # （点上方偏移 7 pt）会顶出画布被裁掉。顶部留 18% 余量。
+            top = max(float(np.nanmax(r["y"])) for r in self._res.values()
+                      if isinstance(r, dict) and "y" in r)
+            if np.isfinite(top) and top > 0:
+                ax.set_ylim(0, top * 1.18)
         ax.set_xlabel("频率 (Hz)", fontsize=9)
         ax.set_ylabel(ylab, fontsize=9)
-        ax.legend(loc="upper right", fontsize=8, framealpha=0.9)
+        # 图例挪到坐标轴上方排成一横排：6 条通道竖排在图内右上角时会占掉
+        # 一大块高度，高频主峰的标注（如 201.8Hz）直接压在图例上。
+        ncol = max(1, min(len(sigs), 6))
+        ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.015),
+                  ncol=ncol, fontsize=8, framealpha=0.9,
+                  borderaxespad=0.0, handlelength=1.6, columnspacing=1.2)
 
         # ---- 主峰标注（只标「标注通道」，否则六条线全是字）----
+        leg = ax.get_legend()
+        try:
+            renderer = self.fig.canvas.get_renderer()
+        except Exception:   # noqa: BLE001
+            renderer = None
+        placed = []         # 已经放好的标注框，后面的标注避开它们
         for label, f, y, amp, color in peak_info:
             if label != mark:
                 continue
@@ -609,9 +627,9 @@ class SpectrumPanel(tk.Frame):
             for j in _find_peaks(f, y, k=4, df=df):
                 ax.plot([f[j]], [y[j]], "o", ms=5, mfc="none",
                         mec=color, mew=1.4)
-                ax.annotate(f"{f[j]:.1f}Hz", (f[j], y[j]),
-                            textcoords="offset points", xytext=(0, 7),
-                            ha="center", fontsize=7.5, color=color)
+                self._annotate_peak(ax, leg, renderer, float(f[j]),
+                                    float(y[j]), f"{f[j]:.1f}Hz", color,
+                                    placed)
 
         # ---- 副图：能量累计 ----
         if ax2 is None:
@@ -635,6 +653,82 @@ class SpectrumPanel(tk.Frame):
                       fontsize=8.5, color="#555555")
         ax2.grid(True, alpha=0.3)
         ax2.tick_params(labelsize=7.5)
+
+    def _annotate_peak(self, ax, leg, renderer, xv, yv, txt, color, placed=None):
+        """主峰频率标注：优先放在点上方，压到图例或出轴时自动换下方 / 左右。
+
+        原来固定「点上方 7 pt、居中」，高频主峰挤到右上角时会被图例盖住，
+        最边上的还会被画布裁掉；相邻两个峰的标注也会叠在一起。这里按实际
+        渲染框逐方向试，选第一个既不出坐标轴、不压图例、也不压其它标注的位置。
+        """
+        if placed is None:
+            placed = []
+        cands = (((0, 7), "center", "bottom"),
+                 ((0, -7), "center", "top"),
+                 ((-7, 0), "right", "center"),
+                 ((7, 0), "left", "center"),
+                 ((-7, 7), "right", "bottom"),
+                 ((7, 7), "left", "bottom"),
+                 ((-7, -7), "right", "top"),
+                 ((7, -7), "left", "top"),
+                 ((0, -16), "center", "top"),
+                 ((0, 14), "center", "bottom"))
+        try:
+            ax_bb = ax.get_window_extent(renderer) if renderer else None
+            fig_bb = self.fig.bbox if renderer else None
+            leg_bb = (leg.get_window_extent(renderer)
+                      if (renderer is not None and leg is not None) else None)
+        except Exception:   # noqa: BLE001
+            ax_bb = fig_bb = leg_bb = None
+        if ax_bb is None:
+            cands = cands[:1]
+
+        def make(off, ha, va):
+            return ax.annotate(txt, (xv, yv), textcoords="offset points",
+                               xytext=off, ha=ha, va=va,
+                               fontsize=7.5, color=color)
+
+        def hits(bb, other):
+            return not (bb.x1 < other.x0 - 1 or bb.x0 > other.x1 + 1
+                        or bb.y1 < other.y0 - 1 or bb.y0 > other.y1 + 1)
+
+        for off, ha, va in cands:
+            t = make(off, ha, va)
+            if ax_bb is None:
+                return
+            try:
+                bb = t.get_window_extent(renderer)
+            except Exception:   # noqa: BLE001
+                return
+            inside = (bb.x0 >= ax_bb.x0 - 1 and bb.x1 <= ax_bb.x1 + 1
+                      and bb.y1 <= ax_bb.y1 + 1)
+            in_fig = (bb.x0 >= fig_bb.x0 - 1 and bb.x1 <= fig_bb.x1 + 1
+                      and bb.y0 >= fig_bb.y0 - 1
+                      and bb.y1 <= fig_bb.y1 + 1)
+            bad = (not inside or not in_fig
+                   or (leg_bb is not None and hits(bb, leg_bb))
+                   or any(hits(bb, pb) for pb in placed))
+            if not bad:
+                placed.append(bb)
+                return
+            t.remove()
+        # 全被挤住时退回点下方，至少不和图例、其它标注叠在一起
+        for off, ha, va in (((0, -7), "center", "top"),
+                            ((-10, -10), "right", "top"),
+                            ((10, -10), "left", "top")):
+            t = make(off, ha, va)
+            try:
+                bb = t.get_window_extent(renderer) if ax_bb is not None else None
+            except Exception:   # noqa: BLE001
+                bb = None
+            if bb is None or (leg_bb is not None and hits(bb, leg_bb)) \
+                    or any(hits(bb, pb) for pb in placed):
+                if bb is not None:
+                    t.remove()
+                continue
+            placed.append(bb)
+            return
+
 
     def _plot_spectrogram(self, ax, sigs, fs, win, detrend, seg, mark):
         label = mark if mark in sigs else next(iter(sigs))

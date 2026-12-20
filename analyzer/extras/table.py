@@ -6,6 +6,7 @@
 """
 
 import tkinter as tk
+from itertools import islice
 from tkinter import ttk
 
 from analyzer.config import IMU_CHANNELS, IMU_COL0, IMU_LOG_CAP, IMU_TITLES, UI_FONT
@@ -22,9 +23,10 @@ class TablePageMixin:
 
         # --- 左：IMU ---
         self.imu_wrap = tk.Frame(body, bg="#f5f5f5")
-        tk.Label(self.imu_wrap, text="IMU 六轴明细", bg="#f5f5f5",
-                 font=(UI_FONT, 9, "bold"),
-                 anchor="w").pack(side=tk.TOP, fill=tk.X, pady=(0, 2))
+        self._imu_title_lbl = tk.Label(
+            self.imu_wrap, text="IMU 六轴明细", bg="#f5f5f5",
+            font=(UI_FONT, 9, "bold"), anchor="w")
+        self._imu_title_lbl.pack(side=tk.TOP, fill=tk.X, pady=(0, 2))
         box = tk.Frame(self.imu_wrap, bg="#f5f5f5")
         box.pack(fill=tk.BOTH, expand=True)
 
@@ -94,7 +96,11 @@ class TablePageMixin:
         实测 2 号机 单次调平_失败_5_5.log 有 142 块超，最多 2601 点。
         """
         hint = getattr(self, "_chan_hint", "")
-        if n_imu is not None and n_imu > IMU_LOG_CAP:
+        fmt = getattr(getattr(self, "log", None), "fmt", "")
+        # 实时采集 CSV 是连续采样，整条通道本来就有几千上万点；
+        # 固件那个 650 点上限只针对 probe 单次触发缓冲，别在这里误报。
+        if (n_imu is not None and n_imu > IMU_LOG_CAP
+                and fmt != "imu_csv"):
             over = f"本块 IMU {n_imu} 点，超过固件上限 {IMU_LOG_CAP}"
             hint = (hint + "　" + over) if hint else over
         try:
@@ -178,23 +184,40 @@ class TablePageMixin:
         self._rebuild_axes()
 
 
+    # 连续采样（IMU CSV）整条通道可能有几万点，全部插进 Treeview 会把
+    # 界面卡住好几秒；表格只做抽样展示，完整数据用「导出 CSV」。
+    TABLE_MAX_ROWS = 2000
+
     def _fill_tables(self, strain, imu):
-        """填底部两张明细表；勾选「倒序」时行序也跟着翻转。"""
+        """填底部两张明细表；勾选「倒序」时行序也跟着翻转。
+
+        超长块（主要是 IMU 实时采集 CSV 的连续波形）只显示前
+        TABLE_MAX_ROWS 行，并在表头注明总行数，避免 Tk 表格插入上万行卡死。
+        """
         rev = self.reverse_var.get()
 
         for row in self.tree_imu.get_children():
             self.tree_imu.delete(row)
-        order_imu = range(len(imu) - 1, -1, -1) if rev else range(len(imu))
-        for i in order_imu:
+        n_imu = len(imu)
+        order_imu = (range(n_imu - 1, -1, -1) if rev else range(n_imu))
+        shown_imu = min(n_imu, self.TABLE_MAX_ROWS)
+        for i in islice(order_imu, shown_imu):
             vals = [i + 1, f"{imu[i, 0]:.0f}", f"{imu[i, 1]:.6f}"]
             vals += [f"{imu[i, IMU_COL0 + k]:.0f}" for k in range(6)]
             self.tree_imu.insert("", "end", values=vals)
+        title = "IMU 六轴明细"
+        if n_imu > shown_imu:
+            title = f"IMU 六轴明细（共 {n_imu} 行，表格只显示前 {shown_imu} 行）"
+        try:
+            self._imu_title_lbl.configure(text=title)
+        except (AttributeError, tk.TclError):
+            pass
 
         for row in self.tree_strain.get_children():
             self.tree_strain.delete(row)
-        order_st = (range(len(strain) - 1, -1, -1) if rev
-                    else range(len(strain)))
-        for i in order_st:
+        n_st = len(strain)
+        order_st = (range(n_st - 1, -1, -1) if rev else range(n_st))
+        for i in islice(order_st, self.TABLE_MAX_ROWS):
             self.tree_strain.insert("", "end", values=(
                 i + 1, f"{strain[i, 0]:.0f}", f"{strain[i, 1]:.6f}",
                 f"{strain[i, 2]:.0f}"))

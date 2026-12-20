@@ -1056,8 +1056,9 @@ class ImuCsvLog:
 
     文件固定为 15 列：seq, ts_us, 六轴原始值 ax_raw..gz_raw,
     六轴换算值 ax_g..gz_dps, sensor。两颗传感器交错写入同一个文件，
-    打开时按 sensor 拆成两个独立的「通道 / 测点」；每个通道再按固定
-    点数切成块（≤ IMU_LOG_CAP，避免表格和界面被上万行拖慢）。
+    打开时按 sensor 拆成两个独立的「通道 / 测点」；每个通道作为**一整条
+    连续波形**（一个块），不再按点数切成多段——用户 2026-12-20 明确要求
+    连续看完整段数据，分段翻页反而碍事。
 
     六轴数据统一用 **原始值列**（用户 2026-12-18 确认），每个块返回
     (strain=(0,3), imu=(N,8))，列序与其余日志一致：
@@ -1067,7 +1068,7 @@ class ImuCsvLog:
 
     fmt = "imu_csv"
     strain_name = "应变片"
-    BLOCK_ROWS = 512
+
 
     _REQUIRED = ("seq", "ts_us", "ax_raw", "ay_raw", "az_raw",
                  "gx_raw", "gy_raw", "gz_raw", "sensor")
@@ -1084,6 +1085,7 @@ class ImuCsvLog:
         self.mesh_blocks = []
         self.dropped = 0
         self.bad_rows = 0
+        self.n_rows = 0
         self._cache_idx = None
         self._cache_data = None
         self._cache_lock = threading.Lock()
@@ -1149,26 +1151,26 @@ class ImuCsvLog:
                   else "IMU%d" % s}
             self._points.append(pt)
 
-        # 按测点（传感器）分块：每块最多 BLOCK_ROWS 点
+        # 一个通道 = 一条连续波形（1 个块），不分段
         self._blocks = []
         self._by_ps = {}
         npts = len(self._points)
+        total_rows = 0
         for p in self._points:
             s = p["sensor"]
             n = len(self._series[s][0])
-            nblk = max(1, (n + self.BLOCK_ROWS - 1) // self.BLOCK_ROWS)
-            p["count"] = nblk
-            for k in range(nblk):
-                i = len(self._blocks)
-                blk = {
-                    "point": p["point"], "point_total": npts,
-                    "sample": k + 1, "x": float(s), "y": 0.0, "z": 0.0,
-                    "sensor": s, "label": p["label"],
-                    "offset": k * self.BLOCK_ROWS,
-                    "rows": min(self.BLOCK_ROWS, n - k * self.BLOCK_ROWS),
-                }
-                self._blocks.append(blk)
-                self._by_ps[(p["point"], k + 1)] = i
+            total_rows += n
+            p["count"] = 1
+            p["rows"] = n
+            blk = {
+                "point": p["point"], "point_total": npts,
+                "sample": 1, "x": float(s), "y": 0.0, "z": 0.0,
+                "sensor": s, "label": p["label"],
+                "offset": 0, "rows": n,
+            }
+            self._blocks.append(blk)
+            self._by_ps[(p["point"], 1)] = len(self._blocks) - 1
+        self.n_rows = total_rows
 
     # ---------------- 查询 ----------------
 

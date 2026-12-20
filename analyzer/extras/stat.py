@@ -478,6 +478,9 @@ class StatPageMixin:
         # 宁可折成两行，也不要把右边的字切掉——以前是靠「够宽就行」，
         # 1440 的窗口其实已经差 40 px 了。
         r3.bind("<Configure>", self._stat_formula_wrap, add="+")
+        # 统计页第一次切进来时 <Configure> 可能早于文本填充；页面映射后补排一次
+        r3.bind("<Map>", lambda e: self.after(
+            80, lambda: self._stat_formula_wrap(None)), add="+")
 
         # ---------- 主体：左图 / 右表 ----------
         body = tk.PanedWindow(page, orient="horizontal", sashwidth=6,
@@ -1306,6 +1309,8 @@ class StatPageMixin:
 
     def _stat_on_show(self):
         """切到统计页：没算过就开算；参数被别处改过（比如计算页同步）也重算。"""
+        # 页面刚映射时几何尺寸还没落定，等一拍再按实际宽度给公式行折行
+        self.after(80, lambda: self._stat_formula_wrap(None))
         if self.log is None:
             self._stat_draw_msg("请先打开文件（Ctrl+O）")
             return
@@ -1534,9 +1539,12 @@ class StatPageMixin:
                    f"　　SNR = 撞击峰 / 噪声")
         try:
             self.stat_formula.configure(text=txt)
-            # 换文本会让 reqwidth 变，但此时还没重排；排到空闲再按新宽度折行
+            # 换文本会让 reqwidth 变，但此时还没重排；排到空闲再按新宽度折行。
+            # 页面首次映射时父容器宽度还是 1，空闲回调会提前返回，所以再补
+            # 一次 120 ms 后的重排，保证不会停在 wraplength=0 把尾字裁掉。
             self.stat_formula.after_idle(
                 lambda: self._stat_formula_wrap(None))
+            self.after(120, lambda: self._stat_formula_wrap(None))
         except tk.TclError:
             pass
 
@@ -2473,8 +2481,10 @@ class StatPageMixin:
                 NZ[i, j] = _agg([m["noise"] for m in ms], agg)
                 CNT[i, j] = int(snrs.size)
 
+        # top 从 0.90 降到 0.855：suptitle 有两行，0.90 时第二行会压在
+        # 两张热图的轴标题上（截图实测重叠），这里给标题区多留出一截。
         gs = _mpl.GridSpec(2, 2, figure=fig, height_ratios=[1.85, 0.85],
-                      left=0.075, right=0.945, top=0.90, bottom=0.12,
+                      left=0.090, right=0.945, top=0.855, bottom=0.12,
                       hspace=0.62, wspace=0.32)
         ax1 = fig.add_subplot(gs[0, 0])
         ax2 = fig.add_subplot(gs[0, 1])
@@ -2588,7 +2598,8 @@ class StatPageMixin:
             else:
                 sub = (f"成功率 {rate:.0f}%（SNR ≥ {th:g}）　"
                        f"SNR 中位 {np.median(allsnr):.1f}")
-        fig.suptitle(f"{head}\n{sub}", fontsize=9.8, fontweight="bold")
+        fig.suptitle(f"{head}\n{sub}", fontsize=9.8, fontweight="bold",
+                     y=0.985, va="top")
         if sg_view:
             self._stat_sg_bars(ax3, src, agg)
         else:
