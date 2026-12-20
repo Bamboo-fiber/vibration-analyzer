@@ -98,6 +98,26 @@ def make_presbuf_log(path, blocks=2, n=64):
     return path
 
 
+def make_imu_csv(path, per_sensor=600):
+    """造一份实时采集格式的 IMU CSV（两颗传感器交错，15 列，含原始值+换算值）。"""
+    head = ("seq,ts_us,ax_raw,ay_raw,az_raw,gx_raw,gy_raw,gz_raw,"
+            "ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,sensor\n")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(head)
+        for i in range(per_sensor):
+            for s in (0, 1):
+                ax = 1000 + s * 100 + i
+                ay = 2000 + s * 100 + i
+                az = 3000 + s * 100 + i
+                gx = 10 + s * 10 + i
+                gy = 20 + s * 10 + i
+                gz = 30 + s * 10 + i
+                ts = 1_000_000 + i * 300
+                f.write("%d,%d,%d,%d,%d,%d,%d,%d,0.1,0.2,0.3,0.4,0.5,0.6,%d\n"
+                        % (10 + i, ts, ax, ay, az, gx, gy, gz, s))
+    return path
+
+
 def count_widgets(w):
     n = 1
     for c in w.winfo_children():
@@ -136,6 +156,35 @@ def main():
     check("presbuf 第 4 块 64 点",
           lambda: len(s_pb) == 0 and len(i_pb) == 64
           and int(pb.find_block(1, 4)) == 3)
+
+    # 实时采集 IMU CSV：按 sensor 拆成 通道一 / 通道二，原始值，每 512 点一段
+    csv_dir = os.path.join(tmp, "csv")
+    os.makedirs(csv_dir, exist_ok=True)
+    csv_path = make_imu_csv(os.path.join(csv_dir, "imu_test.csv"), 600)
+    from analyzer.data.loader import FolderLog, scan_log_folder
+    cg = check("IMU CSV load_log", load_log, csv_path)
+    check("IMU CSV 格式", lambda: getattr(cg, "fmt", "") == "imu_csv")
+    check("IMU CSV 两通道 / 4 段",
+          lambda: len(cg.points) == 2 and cg.n_blocks == 4
+          and [p.get("label") for p in cg.points] == ["通道一", "通道二"]
+          and cg.sample_total(1) == 2 and cg.sample_total(2) == 2)
+    s_c, i_c = cg.load_block(0)
+    check("IMU CSV 用原始值 + 时间归零",
+          lambda: len(s_c) == 0 and len(i_c) == 512
+          and [int(v) for v in i_c[0, 2:8]] == [1000, 2000, 3000, 10, 20, 30]
+          and abs(float(i_c[0, 1])) < 1e-9)
+    _s, i_c2 = cg.load_block(1)
+    check("IMU CSV 尾段 88 点", lambda: len(i_c2) == 88)
+    _s, i_all, sm_all = cg.load_point_all(2)
+    check("IMU CSV 通道二全量",
+          lambda: len(i_all) == 600 and len(sm_all) == 2
+          and int(i_all[0, 2]) == 1100)
+    check("IMU CSV 扫描文件夹",
+          lambda: [os.path.basename(x["path"]) for x in scan_log_folder(csv_dir)] ==
+          ["imu_test.csv"])
+    fg = FolderLog(csv_dir, [csv_path])
+    check("IMU CSV 文件夹索引", lambda: fg.build() and fg.n_blocks == 4
+          and fg.load_block(0)[1].shape == (512, 8))
 
     print("[3] 算法抽查")
     x = np.cumsum(np.random.default_rng(1).standard_normal(4000)) * 0.1

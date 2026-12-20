@@ -58,6 +58,27 @@ def scan_az_tails(log, ch="az", base=32, tail=64):
     ok = np.zeros(n, dtype=bool)
     if not n:
         return Y, ok
+    if getattr(log, "fmt", "") == "imu_csv":
+        from analyzer.config import IMU_CHANNELS, IMU_COL0
+        if ch not in IMU_CHANNELS:
+            return Y, ok
+        ci = IMU_COL0 + IMU_CHANNELS.index(ch)
+        for i in range(n):
+            try:
+                _strain, imu = log.load_block(i)
+            except Exception:                       # noqa: BLE001
+                continue
+            if len(imu) < need:
+                continue
+            v = np.asarray(imu[:, ci], dtype=float)
+            if not np.isfinite(v).all():
+                continue
+            y = np.square(base_sub(v, base))[-tail:]
+            if y.size != tail or not np.isfinite(y).all():
+                continue
+            Y[i] = y
+            ok[i] = True
+        return Y, ok
     with open(log.path, "rb") as f:
         for i, b in enumerate(log.blocks):
             off = int(b["offset"])

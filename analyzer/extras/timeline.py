@@ -292,6 +292,14 @@ class TimePanel(tk.Frame):
         if isinstance(log, TimeLog):
             self.load_log(log)
             return
+        if getattr(log, "fmt", "") == "imu_csv":
+            self.log = None
+            self._empty = ("当前文件是 IMU 实时采集 CSV（连续采样），\n"
+                           "没有 probe 块头里的触发 / 调平时间戳，\n"
+                           "时间页的时序差无法计算。\n"
+                           "可到「波形 / 统计 / 频谱」查看这份数据。")
+            self._plot()
+            return
         # probe 日志：用块级 ref_tick / IMU 窗口当场算一份时序，不用另找文件
         if ((isinstance(log, ProbeLog)
              and getattr(log, "fmt", "") == "probe")
@@ -318,6 +326,14 @@ class TimePanel(tk.Frame):
         单文件走 ProbeTimingLog；文件夹模式（FolderLog）逐个文件抽完再接起来。
         网格 / 采集记录没有块级时间戳，这里不动（保持原来的内容）。
         """
+        if getattr(log, "fmt", "") == "imu_csv":
+            self.log = None
+            self._empty = ("当前文件是 IMU 实时采集 CSV（连续采样），\n"
+                           "没有 probe 块头里的触发 / 调平时间戳，\n"
+                           "时间页的时序差无法计算。\n"
+                           "可到「波形 / 统计 / 频谱」查看这份数据。")
+            self._reload()
+            return
         tl = None
         if isinstance(log, ProbeLog) and getattr(log, "fmt", "") == "probe":
             tl = parse_probe_timing(log)

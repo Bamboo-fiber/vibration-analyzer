@@ -1129,10 +1129,11 @@ class ShellMixin:
     def open_file(self):
         # 允许一次多选：选了几个就当成一批合并计算（同一坐标的数据首尾相接）
         paths = filedialog.askopenfilenames(
-            title="选择网格日志文件（可 Ctrl/Shift 多选）",
+            title="选择日志 / IMU 数据文件（可 Ctrl/Shift 多选）",
             initialfile="pres_wave.log",
-            filetypes=[("日志文件", "*.log"), ("文本文件", "*.txt"),
-                       ("所有文件", "*.*")],
+            filetypes=[("日志与 IMU CSV", "*.log *.txt *.csv"),
+                       ("日志文件", "*.log"), ("IMU 数据 CSV", "*.csv"),
+                       ("文本文件", "*.txt"), ("所有文件", "*.*")],
         )
         if not paths:
             return
@@ -1193,13 +1194,13 @@ class ShellMixin:
                 "错误",
                 "该文件没有解析到任何数据块。\n"
                 "支持：probe 块（新采集固件）、#PT 块（PRTOUCH_GRID_LOG）、"
-                "以及 === POINT #N === 采集记录格式。",
+                "=== POINT #N === 采集记录格式，以及实时采集保存的 IMU CSV。",
                 parent=self)
             self._set_file_label("未打开文件")
             return
 
         kind_map = {"probe": "probe", "grid": "网格", "point": "采集记录",
-                    "presbuf": "presbuf（无坐标）"}
+                    "presbuf": "presbuf（无坐标）", "imu_csv": "IMU 实时采集 CSV"}
         self._attach_log(log, name, kind_map.get(getattr(log, "fmt", "grid"),
                                                  "网格"))
 
@@ -1327,6 +1328,11 @@ class ShellMixin:
         elif fmt == "presbuf":
             info = (f"{name}   |   {kind}   |   {log.n_blocks} 块"
                     f"（按文件顺序全部显示）{drop_note}")
+        elif fmt == "imu_csv":
+            pts_txt = " / ".join(str(p.get("label") or p["point"])
+                                 for p in log.points)
+            info = (f"{name}   |   {kind}   |   {log.n_blocks} 段"
+                    f"   |   {pts_txt}（原始值）")
         elif runs:
             info = (f"{name}   |   {kind}  |   {log.point_total()} 测点 × "
                     f"{smax} 采样   |   共 {max(runs)} 次调平{drop_note}")
@@ -1622,11 +1628,16 @@ class ShellMixin:
             ztxt = f"  z={z:.4f}" if z is not None else ""
             extra = (f"第 {blk['sample']} 次采样{ztxt}"
                      f"    ← {blk.get('src_name') or '—'}")
+        elif fmt == "imu_csv":
+            pt_n = self.log.sample_total(blk["point"]) or 0
+            extra = f"第 {blk['sample']}/{pt_n} 段"
         else:
             extra = f"第 {blk['sample']} 次采样    z={blk['z']:.4f}"
         rev = "    倒序" if self.reverse_var.get() else ""
         # 有的老日志（扁平记录、没有 POINT 分组头）没有 X/Y，别让它炸
-        if blk.get("x") is None or blk.get("y") is None:
+        if fmt == "imu_csv" and blk.get("label"):
+            coord = f"({blk['label']})"
+        elif blk.get("x") is None or blk.get("y") is None:
             coord = "(无坐标)"
         else:
             coord = f"(X={blk['x']:.1f}, Y={blk['y']:.1f})"
@@ -1657,6 +1668,8 @@ class ShellMixin:
         老日志（扁平记录、没有 `=== POINT #N X= Y= ===` 分组头）没有坐标，
         这时给「无坐标」而不是让 `f"{None:.3f}"` 抛 TypeError。
         """
+        if blk.get("label"):
+            return f"   {blk['label']}"
         if blk.get("x") is None or blk.get("y") is None:
             return "   无坐标"
         s = f"   X={blk['x']:.3f}  Y={blk['y']:.3f}"
@@ -1699,7 +1712,10 @@ class ShellMixin:
         for p in self.log.points:
             xs = f"{p['x']:g}" if p.get("x") is not None else "—"
             ys = f"{p['y']:g}" if p.get("y") is not None else "—"
-            labels.append(f"#{p['point']}    X={xs}    Y={ys}")
+            if p.get("label"):
+                labels.append(f"#{p['point']}    {p['label']}")
+            else:
+                labels.append(f"#{p['point']}    X={xs}    Y={ys}")
             ids.append(p["point"])
         pt_var = tk.StringVar()
         combo = ttk.Combobox(row, textvariable=pt_var, values=labels,

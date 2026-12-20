@@ -4,6 +4,7 @@
 拆分自原单文件主程序，函数体未改动；改算法只改这里。
 """
 
+import csv
 import re
 import threading
 import numpy as np
@@ -11,9 +12,9 @@ import numpy as np
 from analyzer.data.parse import _CHAN_SCAN_LIMIT, _PRESBUF_SEP_RE, _POINT_LINE_RE, _POINT_MARK, _PROBE_CHAN_ALIASES, _PROBE_CHAN_SCAN, _PROBE_DT_END_Z_RE, _PROBE_DT_Z_IMU_RE, _PROBE_END_TICK_RE, _PROBE_IAZ_RE, _PROBE_IMU_RANGE_RE, _PROBE_IMU_START_RE, _PROBE_NLOG_RE, _PROBE_REF_TICK_RE, _PROBE_REF_TIME_RE, _PROBE_STRAIN_SCAN, _PROBE_TICK_HZ, _PROBE_T_IMU_RE, _PROBE_T_TRIG_RE, _PROBE_T_Z_RE, _PROBE_ZCT_RE, _PROBE_Z_START_RE, _REC_MARK, _TICK_WRAP, _TIME_KV_RE, _imu_forward, _parse_block_text, _parse_point_block, _parse_probe_text
 from analyzer.dsp.basic import _cluster_coords
 from analyzer.dsp.mesh import _MESH_BLOCK_MAX, _MESH_MARK, _parse_mesh_block
-from analyzer.config import IMU_CHANNELS, _HEADER_RE, _KV_PAIR_RE, _PROBE_MARK, _PROBE_RE, _PROBE_RUN_RE, _PT_MARK, _PT_RE
+from analyzer.config import IMU_CHANNELS, IMU_SENSOR_NAMES, _HEADER_RE, _KV_PAIR_RE, _PROBE_MARK, _PROBE_RE, _PROBE_RUN_RE, _PT_MARK, _PT_RE
 
-__all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTimingLog"]
+__all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTimingLog", "ImuCsvLog"]
 
 
 class GridLog:
@@ -1048,3 +1049,197 @@ class ProbeTimingLog:
 
     def close(self):
         pass
+
+
+class ImuCsvLog:
+    """实时采集自动保存的 IMU CSV（`imu_datas/imu_*.csv`）。
+
+    文件固定为 15 列：seq, ts_us, 六轴原始值 ax_raw..gz_raw,
+    六轴换算值 ax_g..gz_dps, sensor。两颗传感器交错写入同一个文件，
+    打开时按 sensor 拆成两个独立的「通道 / 测点」；每个通道再按固定
+    点数切成块（≤ IMU_LOG_CAP，避免表格和界面被上万行拖慢）。
+
+    六轴数据统一用 **原始值列**（用户 2026-12-18 确认），每个块返回
+    (strain=(0,3), imu=(N,8))，列序与其余日志一致：
+        [序号, 相对秒, ax, ay, az, gx, gy, gz]
+    没有应变片、没有坐标点、没有调平轮次；统计页按测点/块照常算。
+    """
+
+    fmt = "imu_csv"
+    strain_name = "应变片"
+    BLOCK_ROWS = 512
+
+    _REQUIRED = ("seq", "ts_us", "ax_raw", "ay_raw", "az_raw",
+                 "gx_raw", "gy_raw", "gz_raw", "sensor")
+    _RAW_COLS = ("ax_raw", "ay_raw", "az_raw", "gx_raw", "gy_raw", "gz_raw")
+
+    def __init__(self, path):
+        self.path = path
+        self.fmt = "imu_csv"
+        self.strain_name = "应变片"
+        self.imu_channels = list(IMU_CHANNELS)
+        self.has_strain = False
+        self.runs = []
+        self._run_first = {}
+        self.mesh_blocks = []
+        self.dropped = 0
+        self.bad_rows = 0
+        self._cache_idx = None
+        self._cache_data = None
+        self._cache_lock = threading.Lock()
+        self._blocks = []
+        self._pts = []
+        self._by_ps = {}
+        self._series = {}          # sensor -> (seq, t, raw6)
+        self._build_index()
+
+    def _build_index(self):
+        with open(self.path, "r", encoding="utf-8-sig", newline="") as f:
+            rd = csv.reader(f)
+            try:
+                header = next(rd)
+            except StopIteration:
+                header = []
+            header = [h.strip() for h in header]
+            idx = {name: i for i, name in enumerate(header)}
+            if any(name not in idx for name in self._REQUIRED):
+                raise ValueError("不是 IMU 实时采集 CSV（缺少必要列）")
+            seq_i = idx["seq"]
+            ts_i = idx["ts_us"]
+            raw_i = [idx[c] for c in self._RAW_COLS]
+            sen_i = idx["sensor"]
+            by_s = {}
+            width = max(idx.values(), default=-1)
+            for row in rd:
+                if len(row) < width + 1:
+                    self.bad_rows += 1
+                    continue
+                try:
+                    s = int(float(row[sen_i]))
+                    seq = float(row[seq_i])
+                    ts = int(float(row[ts_i]))
+                    vals = [float(row[j]) for j in raw_i]
+                except (ValueError, IndexError):
+                    self.bad_rows += 1
+                    continue
+                d = by_s.setdefault(s, ([], [], []))
+                d[0].append(seq)
+                d[1].append(ts)
+                d[2].append(vals)
+
+        if not by_s:
+            raise ValueError("CSV 里没有可用的 IMU 数据行")
+
+        self._points = []
+        counter = 0
+        for s in sorted(by_s):
+            seq_l, ts_l, vals_l = by_s[s]
+            seq = np.asarray(seq_l, dtype=float)
+            ts = np.asarray(ts_l, dtype=np.int64)
+            raw = np.asarray(vals_l, dtype=float)
+            if len(ts):
+                t = (ts - ts[0]) / 1e6
+            else:
+                t = np.empty(0, dtype=float)
+            self._series[s] = (seq, t, raw)
+            counter += 1
+            pt = {"point": counter, "x": float(s), "y": 0.0,
+                  "count": 0, "sensor": s,
+                  "label": IMU_SENSOR_NAMES[s] if 0 <= s < len(IMU_SENSOR_NAMES)
+                  else "IMU%d" % s}
+            self._points.append(pt)
+
+        # 按测点（传感器）分块：每块最多 BLOCK_ROWS 点
+        self._blocks = []
+        self._by_ps = {}
+        npts = len(self._points)
+        for p in self._points:
+            s = p["sensor"]
+            n = len(self._series[s][0])
+            nblk = max(1, (n + self.BLOCK_ROWS - 1) // self.BLOCK_ROWS)
+            p["count"] = nblk
+            for k in range(nblk):
+                i = len(self._blocks)
+                blk = {
+                    "point": p["point"], "point_total": npts,
+                    "sample": k + 1, "x": float(s), "y": 0.0, "z": 0.0,
+                    "sensor": s, "label": p["label"],
+                    "offset": k * self.BLOCK_ROWS,
+                    "rows": min(self.BLOCK_ROWS, n - k * self.BLOCK_ROWS),
+                }
+                self._blocks.append(blk)
+                self._by_ps[(p["point"], k + 1)] = i
+
+    # ---------------- 查询 ----------------
+
+    @property
+    def n_blocks(self):
+        return len(self._blocks)
+
+    @property
+    def blocks(self):
+        return self._blocks
+
+    @property
+    def points(self):
+        return self._points
+
+    def point_total(self):
+        return len(self._points)
+
+    def sample_total(self, point):
+        for p in self._points:
+            if p["point"] == point:
+                return p["count"]
+        return 0
+
+    def find_block(self, point, sample):
+        return self._by_ps.get((point, sample))
+
+    def block_meta(self, idx):
+        return self._blocks[idx]
+
+    def first_block_of_run(self, run):
+        return None
+
+    # ---------------- 加载 ----------------
+
+    def load_block(self, idx):
+        with self._cache_lock:
+            if self._cache_idx == idx and self._cache_data is not None:
+                return self._cache_data
+        blk = self._blocks[idx]
+        s = int(blk["sensor"])
+        seq, t, raw = self._series[s]
+        a = int(blk["offset"])
+        b = min(a + int(blk["rows"]), len(seq))
+        n = max(0, b - a)
+        imu = np.empty((n, 8), dtype=float)
+        if n:
+            imu[:, 0] = seq[a:b]
+            imu[:, 1] = t[a:b]
+            imu[:, 2:8] = raw[a:b]
+        strain = np.empty((0, 3), dtype=float)
+        with self._cache_lock:
+            self._cache_idx = idx
+            self._cache_data = (strain, imu)
+        return strain, imu
+
+    def load_point_all(self, point):
+        idxs = [i for i, b in enumerate(self._blocks) if b["point"] == point]
+        if not idxs:
+            return (np.empty((0, 3)), np.empty((0, 8)),
+                    np.empty((0,), dtype=int))
+        imu_parts, samples = [], []
+        for i in idxs:
+            _strain, imu = self.load_block(i)
+            if len(imu):
+                imu_parts.append(imu)
+            samples.append(self._blocks[i]["sample"])
+        imu = (np.vstack(imu_parts) if imu_parts
+               else np.empty((0, 8), dtype=float))
+        return (np.empty((0, 3)), imu, np.asarray(samples, dtype=int))
+
+    def close(self):
+        self._cache_idx = None
+        self._cache_data = None

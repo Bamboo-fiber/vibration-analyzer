@@ -349,9 +349,15 @@ class BstPanel(tk.Frame):
         self._close_head_fh()      # 块头读完了，句柄不用一直占着
 
         if not seen:
-            self._draw_empty("这份日志的块头里没有数值字段\n"
-                             "（要形如 `--- #N bst_indx=62 … bst_zoft=0.0050 ---`；\n"
-                             "probe / 网格日志的块头只有 X Y run，所以这里是空的）")
+            if getattr(log, "fmt", "") == "imu_csv":
+                self._draw_empty(
+                    "这是 IMU 实时采集 CSV（连续采样）。\n"
+                    "文件里没有块头指标（bst_zoft 等），\n"
+                    "偏移页需要带块头字段的日志。")
+            else:
+                self._draw_empty("这份日志的块头里没有数值字段\n"
+                                 "（要形如 `--- #N bst_indx=62 … bst_zoft=0.0050 ---`；\n"
+                                 "probe / 网格日志的块头只有 X Y run，所以这里是空的）")
             self._clear_all()
             return
 

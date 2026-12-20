@@ -228,9 +228,14 @@ class MeshPanel(tk.Frame):
             self.formula_var.set("")
             self._sync_info()
             self._fill_table([], [], None)
-            self._draw_empty("这份日志里没有网床数据\n"
-                             "（只有 probe 日志、并且调平结束后才会追加\n"
-                             "X,Y,SOURCE,MESH_Z,FIT_Z,ERROR 那一段）")
+            if getattr(log, "fmt", "") == "imu_csv":
+                self._draw_empty("这份日志是 IMU 实时采集 CSV（连续采样），\n"
+                                 "没有网床坐标和 MESH_Z 网格数据。\n"
+                                 "（只有 probe 日志调平结束后追加的网床段才有）")
+            else:
+                self._draw_empty("这份日志里没有网床数据\n"
+                                 "（只有 probe 日志、并且调平结束后才会追加\n"
+                                 "X,Y,SOURCE,MESH_Z,FIT_Z,ERROR 那一段）")
             return
         self.plot()
 
