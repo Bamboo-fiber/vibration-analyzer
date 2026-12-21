@@ -219,6 +219,35 @@ def main():
                np.concatenate([np.full(62, 2100.0), [2101.0, 3500.0]]))
     check("识别出台阶", lambda: bool(sg["ok"]) and "ok")
 
+    def _base_then_notch():
+        """先去基线再陷波：baseline 开头留的空位不能把整条结果撒成 NaN。"""
+        from analyzer.dsp.expr import eval_expr
+        from analyzer.dsp.filters import _make_filters
+        fs = 2000.0
+        tt = np.arange(2000) / fs
+        rng = np.random.default_rng(7)
+        sig = (1234.5 + 2.0 * np.sin(2 * np.pi * 125 * tt)
+               + rng.standard_normal(2000) * 0.5)
+        env = {"az": sig, "fs": fs}
+        env.update(_make_filters(fs))
+        y = np.asarray(eval_expr("notch(baseline(az, 32), 125, 20.8333)",
+                                 env), float)
+        assert np.isfinite(y[31:]).all(), "后段被 NaN 污染"
+        assert not np.isfinite(y[:31]).any(), "开头 31 点应保留 baseline 空位"
+        w0 = 32
+        w1 = w0 + 1600                    # 整 100 个 125 Hz 周期
+        a0 = 2 * abs(np.mean(sig[w0:w1] * np.exp(-2j * np.pi * 125 * tt[w0:w1])))
+        a1 = 2 * abs(np.mean(y[w0:w1] * np.exp(-2j * np.pi * 125 * tt[w0:w1])))
+        assert a1 < a0 * 0.2, (a0, a1)
+        return "有效 %d/%d，125Hz %.2f→%.2f" % (np.isfinite(y).sum(), y.size,
+                                              a0, a1)
+
+    check("先去基线再陷波", _base_then_notch)
+    cb = check("filter_chain 嵌套基线", filter_chain,
+               "notch(baseline(az, 32), 125, 20.8333)")
+    check("先 base 后 notch", lambda: cb[0] == "az"
+          and [o[0] for o in cb[1]] == ["base", "notch"])
+
     print("[3b] 双 IMU 流解析")
     import struct
     from analyzer.imu.protocol import (imu_parse_stream, IMU_USB_MAGIC,
@@ -335,6 +364,44 @@ def main():
                                title.split("——")[-1].strip())
 
     check("统计表双击定位", _stat_dblclick)
+
+    def _filt_after_baseline():
+        """计算页：先 baseline 再点「应用滤波」，要套在基线外面而不是另起一行。"""
+        by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}
+        nb.select(by_name["计算"])
+        root.update()
+        cp = getattr(win, "calc_panel", None)
+        assert cp is not None, "计算页没建起来"
+        cp.follow_var.set(False)
+        cp.expr_text.delete("1.0", "end")
+        cp.expr_text.insert("1.0", "baseline(az, 32)")
+        cp.plot()
+        root.update()
+        for c, v in cp._filt_chans.items():
+            v.set(c == "az")
+        cp.filt_kind_var.set("陷波")
+        cp.freq_var.set("125")
+        cp._apply_filter()
+        root.update()
+        txt = cp.expr_text.get("1.0", "end").strip()
+        assert txt == "notch(baseline(az, 32), 125, 20.8333)", txt
+        y = cp._res[txt]
+        assert np.isfinite(y).sum() == len(y) - 31, np.isfinite(y).sum()
+        prm = win._parse_calc_expr()
+        assert prm and prm["chain"] == [("base", 32.0, None),
+                                        ("notch", 125.0, 20.8333)], prm
+        cp.freq_var.set("62.5")            # 再加一路：不能把基线丢掉
+        cp._apply_filter()
+        root.update()
+        txt2 = cp.expr_text.get("1.0", "end").strip()
+        assert txt2.startswith(
+            "notch(notch(baseline(az, 32), 125, 20.8333), 62.5,"), txt2
+        cp._clear_filter()                 # 清除滤波：还原用户原来的基线行
+        root.update()
+        assert cp.expr_text.get("1.0", "end").strip() == "baseline(az, 32)"
+        return txt2[:48]
+
+    check("基线后应用滤波", _filt_after_baseline)
 
     print("[5] 汇总")
     figs = [o for o in gc.get_objects()

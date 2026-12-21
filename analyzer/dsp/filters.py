@@ -8,7 +8,7 @@ import re
 import threading
 import numpy as np
 
-from analyzer.dsp.basic import _num
+from analyzer.dsp.basic import _fill_holes, _num
 from analyzer.dsp.linecancel import AUTO_FMIN, AUTO_MAX, DENOISE_LINES, auto_cancel, cancel_line
 
 __all__ = ["FILTER_KINDS", "_FILTER_NAMES", "_SCIPY_SIGNAL", "_SCIPY_TRIED", "_SIGNAL_LOCK", "_signal", "_soft_band", "_fft_filter", "_iir", "_make_filters", "_make_cancels", "_band_edges", "_parse_bands", "_filter_expr", "filter_chain", "notch_chain"]
@@ -130,6 +130,34 @@ def _iir(x, b, a, fallback, causal=False):
 
 
 
+def _wrap_nan(fn):
+    """让整段滤波对 NaN 洞友好：滤前按邻近值填洞，滤完把原来的空位还原成 NaN。
+
+    ``baseline(az, 32)`` 开头 31 个点故意留空（见 ``base_sub``）。直接把它丢给
+    filtfilt / FFT 滤波，一个 NaN 会把整条输出撒成 NaN —— 以前
+    ``notch(baseline(az, 32), 125, 20.8)`` 整条全是 NaN 就是这个原因。
+    现在只把洞中间填上再滤，输出仍然只在原空位是 NaN，长度和点号不变。
+
+    全段都无效 / 没有洞时原样返回（不额外复制）。
+    """
+    def wrapped(x, *args, **kwargs):
+        arr = np.asarray(x, dtype=float)
+        fin = np.isfinite(arr)
+        if fin.all():
+            return fn(arr, *args, **kwargs)
+        if not fin.any():
+            return arr.copy()
+        y = np.asarray(fn(_fill_holes(arr), *args, **kwargs), dtype=float)
+        if y.shape == arr.shape:
+            y = np.where(fin, y, np.nan)
+        return y
+    wrapped.__name__ = getattr(fn, "__name__", "filter")
+    wrapped.__doc__ = getattr(fn, "__doc__", None)
+    return wrapped
+
+
+
+
 def _make_filters(fs):
     """按采样率造一组滤波函数，注入计算页表达式环境。
 
@@ -226,8 +254,9 @@ def _make_filters(fs):
                 pass
         return _fft_filter(x, fs, lo, hi, stop=True)
 
-    return {"lowpass": lowpass, "highpass": highpass, "bandpass": bandpass,
-            "bandstop": bandstop, "notch": notch}
+    return {k: _wrap_nan(v) for k, v in {
+        "lowpass": lowpass, "highpass": highpass, "bandpass": bandpass,
+        "bandstop": bandstop, "notch": notch}.items()}
 
 
 

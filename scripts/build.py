@@ -37,6 +37,24 @@ def pyinstaller():
     raise SystemExit("PyInstaller not found: pip install pyinstaller")
 
 
+def build_env():
+    """Windows: let PyInstaller find Tcl/Tk DLLs in this interpreter's own env.
+
+    A conda root's Library\\bin often sits earlier in PATH and can carry a
+    different Tcl version (e.g. 8.6.14) than the venv's Tcl scripts (8.6.15).
+    PyInstaller then bundles init.tcl and tcl86t.dll from two versions and the
+    exe fails at startup with "version conflict for package Tcl".
+    """
+    env = os.environ.copy()
+    if sys.platform == "win32":
+        prefix = sys.base_prefix
+        own = [os.path.join(prefix, "Library", "bin"), prefix,
+               os.path.join(prefix, "Scripts")]
+        old = env.get("PATH", "")
+        env["PATH"] = os.pathsep.join(own + ([old] if old else []))
+    return env
+
+
 def main(argv):
     ver = app_version()
     out = os.path.join(ROOT, "dist", "vibration-analyzer_v%s%s" % (ver, EXE_SUFFIX))
@@ -47,7 +65,7 @@ def main(argv):
     extra = ["--clean"] if "--clean" in argv else []
     cmd = pyinstaller() + extra + ["--noconfirm", SPEC]
     print("version %s\nrunning: %s" % (ver, " ".join(cmd)))
-    rc = subprocess.call(cmd, cwd=ROOT)
+    rc = subprocess.call(cmd, cwd=ROOT, env=build_env())
     if rc != 0:
         print("build failed, exit code %d" % rc)
         return rc

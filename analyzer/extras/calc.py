@@ -48,6 +48,7 @@ class CalcPanel(tk.Frame):
         self.viewer = viewer
         self._undo_stack = []       # 快速运算前的文本快照，便于整体撤销
         self._filt_lines = []       # [(表达式, 通道)] 「应用滤波」生成的滤波行
+        self._filt_base = []        # 被折进滤波行的底层表达式（如 baseline(az, 32)）
         self._chain = []            # 滤波链：[dict] 同时生效的多路滤波器
         self._chain_txt = []        # 链列表当前显示的文字（变了才重画）
         self._filt_chans = {}       # 通道名 -> BooleanVar（滤波栏的勾选）
@@ -809,6 +810,7 @@ class CalcPanel(tk.Frame):
             self._snapshot()
             self._set_expr_text([self._default_expr()])
             self._filt_lines = []
+            self._filt_base = []
             self._chain = []          # 通道都不一样了，链也没有意义
             self._chain_refresh()
         self._build_var_buttons()     # 通道集合变了才重建按钮
@@ -1507,12 +1509,31 @@ class CalcPanel(tk.Frame):
         self.expr_text.delete("1.0", tk.END)
         self.expr_text.insert("1.0", "\n".join(lines))
 
+    def _line_channels(self, text):
+        """一行表达式里引用到的数据通道名（用当前文件真有的通道算）。"""
+        try:
+            known = set(self.viewer.calc_vars())
+        except Exception:                       # noqa: BLE001
+            known = set(IMU_CHANNELS) | {"raw"}
+        return {m for m in re.findall(r"[A-Za-z_]\w*", text) if m in known}
+
     def _strip_filter_lines(self):
-        """把上次「应用滤波」生成的表达式行挑掉，返回剩下的行。"""
+        """把上次「应用滤波」生成的表达式行挑掉，返回剩下的行。
+
+        上次折进去的底层表达式（例如 baseline(az, 32)）要放回去：重算时
+        拿它当内层继续套新链，不然换一次频率 / 加一路滤波器就把基线丢了。
+        """
         old = {e for e, _ in self._filt_lines}
-        return [ln.strip()
+        rest = [ln.strip()
                 for ln in self.expr_text.get("1.0", tk.END).splitlines()
                 if ln.strip() and ln.strip() not in old]
+        have = set(rest)
+        for base in getattr(self, "_filt_base", []):
+            t = base.strip()
+            if t and t not in have:
+                rest.append(t)
+                have.add(t)
+        return rest
 
     def _apply_filter(self):
         """按「滤波链」生成表达式，写进输入框并重画。
@@ -1567,25 +1588,52 @@ class CalcPanel(tk.Frame):
         self._chain_refresh()
         return True
 
-    def _commit_lines(self, lines):
+    def _commit_lines(self, lines, bases=None, rest=None, drop=()):
         """把生成好的 (表达式, 通道) 行写进输入框并重画。
 
         「应用滤波」「小波降噪」共用：先摘掉上一次生成的同类行，再换成这次的，
-        这样连点几次不会越堆越多。
+        这样连点几次不会越堆越多。bases 是这次折进新过滤波里的底层表达式
+        （记下来，下次 _strip_filter_lines 会还原）；rest / drop 由调用方
+        已经算好时直接传入，避免重复读输入框。
         """
         self._snapshot()
-        self._set_expr_text(self._strip_filter_lines() + [t for t, _ in lines])
+        if rest is None:
+            rest = self._strip_filter_lines()
+        gone = {d.strip() for d in (drop or ()) if d.strip()}
+        if gone:
+            rest = [ln for ln in rest if ln.strip() not in gone]
+        self._set_expr_text(rest + [t for t, _ in lines])
         self._filt_lines = lines
+        self._filt_base = [b.strip() for b in (bases or []) if b.strip()]
         self.plot()
 
     def _run_chain(self, env, chans, fs):
-        """把整条链嵌套成表达式写进输入框，并逐通道报降噪效果。"""
+        """把整条链嵌套成表达式写进输入框，并逐通道报降噪效果。
+
+        「先去基线，再陷波」：输入框里如果这一路已经有一条只引用该通道的
+        表达式（如 baseline(az, 32)），就以它为内层继续往外套，得到
+        ``notch(baseline(az, 32), 125, 20.8)``——不会另外再起一行对原始 az
+        滤波。没有这样的行才从句原始通道起头。被折进去的底层行由
+        ``_filt_base`` 记着，下次重算会先还原再重新套链，不会丢。
+        """
+        rest = self._strip_filter_lines()
+        base_of = {}
+        for ln in rest:
+            used = self._line_channels(ln)
+            if len(used) == 1:              # 只引用一个通道 → 这一路自己的运算
+                base_of.setdefault(next(iter(used)), []).append(ln)
         lines = []
+        folded = []
         for c in chans:
             hits = [it for it in self._chain if c in it["chans"]]
             if not hits:
                 continue
-            expr = c
+            cands = base_of.get(c) or []
+            if len(cands) == 1:             # 唯一一条才折；多条时不敢乱挑
+                expr = cands[0]
+                folded.append(expr)
+            else:
+                expr = c
             for it in hits:
                 for (lo, hi) in it["bands"]:
                     expr = _filter_expr(it["kind"], expr, lo, hi, it["order"])
@@ -1595,7 +1643,7 @@ class CalcPanel(tk.Frame):
                 "滤波链里的通道和当前勾选的对不上：重新勾选通道再点「应用滤波」")
             return
 
-        self._commit_lines(lines)
+        self._commit_lines(lines, bases=folded, rest=rest, drop=folded)
 
         # 把每路的降噪效果也报出来。RMS 一律用去直流后的（ac_rms）——
         # az 常年停在 -2000 附近，带直流的 RMS 会被偏置吃掉，看不出变化
@@ -1724,6 +1772,7 @@ class CalcPanel(tk.Frame):
         self._snapshot()
         self._set_expr_text(self._strip_filter_lines())
         self._filt_lines = []
+        self._filt_base = []
         self.plot()
         self.status_var.set("已删掉滤波生成的表达式，其他表达式保留")
 

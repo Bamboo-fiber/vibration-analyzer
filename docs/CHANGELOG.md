@@ -31,6 +31,25 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.4 — 2026-12-21 · baseline then notch on the Calculate tab
+
+`APP_VERSION` 2.6.3 → **2.6.4**. No firmware change.
+
+- **`notch(baseline(az, 32), 125, Q)` now works instead of returning all NaN.** The mean
+  baseline left its first `win-1` points empty (NaN), and the whole-signal notch filter
+  (FFT or `filtfilt`) spread a single NaN across the entire result. All five filter
+  functions (`lowpass` / `highpass` / `bandpass` / `bandstop` / `notch`) now fill NaN
+  gaps with nearby values before filtering and restore NaN only at the original gap
+  positions, so the result stays finite after the leading baseline hole and the point
+  numbering is unchanged.
+- **「应用滤波」now stacks onto the existing single-channel expression.** If the box
+  already holds an expression that references only that channel (for example
+  `baseline(az, 32)`), applying a notch wraps it inside:
+  `notch(baseline(az, 32), 125, 20.8333)` — baseline runs first, then the notch — instead
+  of adding a second line that filters the raw `az`. Further filters wrap the same
+  nested expression; 「清除滤波」 restores the `baseline(az, 32)` line. The statistics
+  tab parses the nested chain in that order (`base` → `notch`).
+
 ### 2.6.3 — 2026-12-17 · click pass heatmap cells to filter offset plots
 
 `APP_VERSION` 2.6.2 → **2.6.3**. No firmware change.
