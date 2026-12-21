@@ -8,11 +8,21 @@ import os
 import threading
 import numpy as np
 
-from analyzer.data.models import GridLog, PointLog, PresbufLog, ProbeLog, ProbeTimingLog, TimeLog
+from analyzer.data.models import GridLog, ImuCsvLog, PointLog, PresbufLog, ProbeLog, ProbeTimingLog, TimeLog
 from analyzer.data.parse import _PROBE_TICK_HZ, _TICK_WRAP, _TIMELOG_RE, _imu_forward, _is_presbuf_head, _parse_block_text, _parse_point_block, _parse_probe_text
 from analyzer.config import IMU_CHANNELS, _POINT_HEAD_RE, _PROBE_RE, _PT_RE
 
-__all__ = ["BATCH_EXTS", "scan_log_folder", "parse_probe_timing", "_empty_timing", "merge_probe_timing", "load_log", "is_grid_log", "FolderLog"]
+__all__ = ["BATCH_EXTS", "scan_log_folder", "parse_probe_timing", "_empty_timing", "merge_probe_timing", "load_log", "is_grid_log", "FolderLog", "is_imu_csv"]
+
+
+_IMU_CSV_HEAD = (b"seq,ts_us,ax_raw,ay_raw,az_raw,"
+                 b"gx_raw,gy_raw,gz_raw,")
+
+
+def is_imu_csv(head):
+    """文件头是不是实时采集自动保存的 IMU CSV。"""
+    h = head.lstrip(b"\xef\xbb\xbf").lstrip()
+    return h.startswith(_IMU_CSV_HEAD)
 
 
 def is_grid_log(path, probe=8192):
@@ -26,6 +36,8 @@ def is_grid_log(path, probe=8192):
             head = f.read(probe)
     except OSError:
         return False
+    if is_imu_csv(head):
+        return True
     if b"PRTOUCH_GRID_LOG" in head:
         return True
     if _PT_RE.search(head) is not None:
@@ -126,6 +138,8 @@ def load_log(path, probe=65536):
             head = f.read(probe)
     except OSError:
         head = b""
+    if is_imu_csv(head):
+        return ImuCsvLog(path)
     if _TIMELOG_RE.search(head) is not None:
         return TimeLog(path)
     if _PROBE_RE.search(head) is not None or b"probe at X=" in head:
@@ -153,7 +167,7 @@ def load_log(path, probe=65536):
 # 波形页 / 数据表 / 计算 / 频谱 照旧按「当前这一块」显示，
 # 标题上会写清楚这一块来自哪个文件。
 
-BATCH_EXTS = (".log", ".txt")
+BATCH_EXTS = (".log", ".txt", ".csv")
 
 
 
@@ -173,6 +187,14 @@ def scan_log_folder(root, exts=BATCH_EXTS):
             if not fn.lower().endswith(exts):
                 continue
             full = os.path.join(dirpath, fn)
+            if fn.lower().endswith(".csv"):
+                try:
+                    with open(full, "rb") as fh:
+                        head = fh.read(512)
+                except OSError:
+                    continue
+                if not is_imu_csv(head):
+                    continue          # 其他 CSV（导出表等）不混进日志批处理
             try:
                 size = os.path.getsize(full)
             except OSError:
@@ -229,6 +251,7 @@ class FolderLog:
         self.failed = []                  # [(path, 原因)]
         self.formats = {}                 # {'probe': 104, ...}
         self.total_bytes = 0
+        self._csv_logs = {}               # path -> ImuCsvLog（load_block 按需重读）
 
     # ---------------- 建索引 ----------------
 
@@ -276,6 +299,7 @@ class FolderLog:
 
                 blks = log.blocks
                 name = os.path.basename(p)
+                self.n_files += 1
                 for i in range(n):
                     b = blks[i]          # 直接用原始块表，跳过 block_meta 的懒解析
                     off = int(b.get("offset") or 0)
@@ -283,12 +307,13 @@ class FolderLog:
                     if end is None:
                         end = (int(blks[i + 1].get("offset") or 0)
                                if i + 1 < n else size)
+                    # 注意 raw 追加必须每个块只做一次（不能在上面循环里重复）
                     raw.append(dict(
                         point=b.get("point"), x=b.get("x"), y=b.get("y"),
                         z=b.get("z"), sample=b.get("sample"),
                         path=p, offset=off, end=int(end), fmt=fmt,
-                        src=fi, src_name=name))
-                self.n_files += 1
+                        src=fi, src_name=name,
+                        src_idx=i, label=b.get("label")))
             finally:
                 try:
                     log.close()
@@ -303,6 +328,7 @@ class FolderLog:
         # ---- 按 (X, Y) 归并测点：不同文件里坐标相同 = 同一个测点 ----
         pt_no = {}
         order = []          # [(key, x, y)]
+        pt_labels = {}
         for b in raw:
             x, y = b.get("x"), b.get("y")
             if x is None or y is None:
@@ -315,6 +341,8 @@ class FolderLog:
                 no = len(order) + 1
                 pt_no[key] = no
                 order.append((key, x, y))
+            if b.get("label") and key not in pt_labels:
+                pt_labels[key] = b["label"]
             b["mpoint"] = no
 
         # ---- 排序：测点优先，同测点内按文件顺序 / 原采样号 ----
@@ -339,10 +367,11 @@ class FolderLog:
         for key, x, y in order:
             xy[key] = (x, y)
         self._points = [
-            {"point": no,
-             "x": float(xy[k][0]) if xy[k][0] is not None else None,
-             "y": float(xy[k][1]) if xy[k][1] is not None else None,
-             "count": cnt.get(no, 0)}
+            dict({"point": no,
+                  "x": float(xy[k][0]) if xy[k][0] is not None else None,
+                  "y": float(xy[k][1]) if xy[k][1] is not None else None,
+                  "count": cnt.get(no, 0)},
+                 **({"label": pt_labels[k]} if k in pt_labels else {}))
             for k, no in sorted(pt_no.items(), key=lambda kv: kv[1])
         ]
 
@@ -394,12 +423,28 @@ class FolderLog:
             if self._cache_idx == idx and self._cache_data is not None:
                 return self._cache_data
         blk = self.blocks[idx]
+        fmt = blk.get("fmt")
+        if fmt == "imu_csv":
+            src = blk.get("path")
+            with self._cache_lock:
+                clog = self._csv_logs.get(src)
+            if clog is None:
+                newlog = ImuCsvLog(src)
+                with self._cache_lock:
+                    clog = self._csv_logs.setdefault(src, newlog)
+            try:
+                strain, imu = clog.load_block(int(blk.get("src_idx", 0)))
+            except Exception:                       # noqa: BLE001
+                strain, imu = (np.empty((0, 3)), np.empty((0, 8)))
+            with self._cache_lock:
+                self._cache_idx = idx
+                self._cache_data = (strain, imu)
+            return strain, imu
         size = max(int(blk["end"]) - int(blk["offset"]), 1024)
         with open(blk["path"], "rb") as f:
             f.seek(int(blk["offset"]))
             raw = f.read(size)
 
-        fmt = blk.get("fmt")
         if fmt in ("probe", "presbuf"):
             strain, imu, _kv = _parse_probe_text(raw.decode("utf-8", "ignore"))
             imu = _imu_forward(imu)
@@ -434,5 +479,11 @@ class FolderLog:
         return strain, imu, np.asarray(samples, dtype=int)
 
     def close(self):
+        for log in self._csv_logs.values():
+            try:
+                log.close()
+            except Exception:                       # noqa: BLE001
+                pass
+        self._csv_logs.clear()
         self._cache_idx = None
         self._cache_data = None

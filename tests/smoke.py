@@ -98,6 +98,26 @@ def make_presbuf_log(path, blocks=2, n=64):
     return path
 
 
+def make_imu_csv(path, per_sensor=600):
+    """造一份实时采集格式的 IMU CSV（两颗传感器交错，15 列，含原始值+换算值）。"""
+    head = ("seq,ts_us,ax_raw,ay_raw,az_raw,gx_raw,gy_raw,gz_raw,"
+            "ax_g,ay_g,az_g,gx_dps,gy_dps,gz_dps,sensor\n")
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(head)
+        for i in range(per_sensor):
+            for s in (0, 1):
+                ax = 1000 + s * 100 + i
+                ay = 2000 + s * 100 + i
+                az = 3000 + s * 100 + i
+                gx = 10 + s * 10 + i
+                gy = 20 + s * 10 + i
+                gz = 30 + s * 10 + i
+                ts = 1_000_000 + i * 300
+                f.write("%d,%d,%d,%d,%d,%d,%d,%d,0.1,0.2,0.3,0.4,0.5,0.6,%d\n"
+                        % (10 + i, ts, ax, ay, az, gx, gy, gz, s))
+    return path
+
+
 def count_widgets(w):
     n = 1
     for c in w.winfo_children():
@@ -136,6 +156,50 @@ def main():
     check("presbuf 第 4 块 64 点",
           lambda: len(s_pb) == 0 and len(i_pb) == 64
           and int(pb.find_block(1, 4)) == 3)
+
+    # 实时采集 IMU CSV：按 sensor 拆成 通道一 / 通道二，原始值，整条连续（不分段）
+    csv_dir = os.path.join(tmp, "csv")
+    os.makedirs(csv_dir, exist_ok=True)
+    csv_path = make_imu_csv(os.path.join(csv_dir, "imu_test.csv"), 600)
+    from analyzer.data.loader import FolderLog, scan_log_folder
+    cg = check("IMU CSV load_log", load_log, csv_path)
+    check("IMU CSV 格式", lambda: getattr(cg, "fmt", "") == "imu_csv")
+    check("IMU CSV 两通道各 1 块（不分段）",
+          lambda: len(cg.points) == 2 and cg.n_blocks == 2
+          and [p.get("label") for p in cg.points] == ["通道一", "通道二"]
+          and cg.sample_total(1) == 1 and cg.sample_total(2) == 1)
+    s_c, i_c = cg.load_block(0)
+    check("IMU CSV 用原始值 + 时间归零",
+          lambda: len(s_c) == 0 and len(i_c) == 600
+          and [int(v) for v in i_c[0, 2:8]] == [1000, 2000, 3000, 10, 20, 30]
+          and abs(float(i_c[0, 1])) < 1e-9)
+    _s, i_c2 = cg.load_block(1)
+    check("IMU CSV 通道二整条 600 点",
+          lambda: len(i_c2) == 600 and int(i_c2[0, 2]) == 1100)
+    _s, i_all, sm_all = cg.load_point_all(2)
+    check("IMU CSV 通道二全量",
+          lambda: len(i_all) == 600 and len(sm_all) == 1
+          and int(i_all[0, 2]) == 1100)
+    check("IMU CSV 扫描文件夹",
+          lambda: [os.path.basename(x["path"]) for x in scan_log_folder(csv_dir)] ==
+          ["imu_test.csv"])
+    fg = FolderLog(csv_dir, [csv_path])
+    check("IMU CSV 文件夹索引", lambda: fg.build() and fg.n_blocks == 2
+          and fg.load_block(0)[1].shape == (600, 8))
+
+    # 超长波形（几十万点）：按 min/max 包络压缩显示，尖峰不丢，放大回原始点
+    from analyzer.extras.wave import WavePageMixin
+    big = np.sin(np.arange(400_000, dtype=float) / 500.0) * 1000.0
+    big[123_456] = 50_000.0
+    bx, by, bds = WavePageMixin._wave_xy(big)
+    check("超长波形压缩显示",
+          lambda: bds and 0 < len(bx) <= WavePageMixin.PLOT_BUCKETS * 2
+          and np.all(np.diff(bx) > 0) and float(by.max()) == 50_000.0
+          and "%d 点 -> %d 点" % (len(big), len(bx)))
+    zx, zy, zds = WavePageMixin._wave_xy(big, 123_400, 123_500)
+    check("放大局部回原始点",
+          lambda: (not zds) and len(zx) == 100 and float(zx[0]) == 123_401
+          and float(zy.max()) == 50_000.0)
 
     print("[3] 算法抽查")
     x = np.cumsum(np.random.default_rng(1).standard_normal(4000)) * 0.1

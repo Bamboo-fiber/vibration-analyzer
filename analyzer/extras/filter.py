@@ -378,7 +378,7 @@ class FilterPanel(tk.Frame):
             return None
         if not getattr(log, "blocks", None):
             return None
-        if getattr(log, "fmt", "") not in ("probe",):
+        if getattr(log, "fmt", "") not in ("probe", "imu_csv"):
             return None
         chans = getattr(log, "imu_channels", None) or []
         if self.chan_var.get() not in chans:
@@ -428,7 +428,7 @@ class FilterPanel(tk.Frame):
                 self._cnt_lbl.configure(text="")
             except tk.TclError:
                 pass
-            self.status_var.set("需 probe 日志且有 az")
+            self.status_var.set("需 probe / IMU CSV 日志且有 az")
             self._draw()
             return
         ch, base, tail, _k = self._params()
@@ -646,7 +646,7 @@ class FilterPanel(tk.Frame):
                 ax.set_xticks([])
                 ax.set_yticks([])
             self.ax_curve.set_title("这份日志里没有可用的 az 数据\n"
-                                    "（筛选页只支持 probe 日志）", fontsize=9)
+                                    "（筛选页需要 probe 或 IMU CSV 日志）", fontsize=9)
             self.canvas.draw_idle()
             return
 

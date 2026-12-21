@@ -19,6 +19,120 @@ from analyzer.ui.kit import sync_canvas_size
 class WavePageMixin:
     """波形页"""
 
+    # 超长波形（实时采集 CSV 几十万点）按桶做 min/max 包络显示：
+    # 每张子图最多画约 2 * PLOT_BUCKETS 个点，滚轮缩放时再按新的
+    # x 范围重新分桶，放大到几千点以内就自动显示原始点。
+    PLOT_BUCKETS = 2000
+
+    @classmethod
+    def _minmax_env(cls, seg, buckets, off=0):
+        """把一段数据分成 buckets 桶，每桶保留 min / max 两个点（按出现顺序）。
+
+        几十万点不能整条丢给 matplotlib（会卡好几秒）；按像素分桶取包络
+        既快又不漏尖峰。用 2 维 reshape 一次向量化算完（逐桶 nanargmin
+        在 30 万点 / 2000 桶时要 0.7 s，向量化后只要几毫秒）。
+        返回 (x, y)，x 仍是原始点序号（1 起）。
+        """
+        n = len(seg)
+        if n <= 0 or buckets <= 0:
+            return np.empty(0), np.empty(0)
+        w = (n + buckets - 1) // buckets
+        buf = np.full(buckets * w, np.nan, dtype=float)
+        buf[:n] = seg
+        mat = buf.reshape(buckets, w)
+        finite = np.isfinite(mat)
+        has = finite.any(axis=1)                 # 桶里真有数据
+        row_start = np.arange(buckets, dtype=np.int64) * w
+        # 非有限值（NaN）不参与极值，全 NaN 的桶只输出一个 NaN 点占位
+        lo = np.where(finite, mat, np.inf)
+        hi = np.where(finite, mat, -np.inf)
+        imin = lo.argmin(axis=1)
+        imax = hi.argmax(axis=1)
+        a_col = np.minimum(imin, imax)           # 先出现的点
+        b_col = np.maximum(imin, imax)           # 后出现的点
+        rows = np.arange(buckets)
+        base = row_start + off + 1
+
+        ok1 = np.where(has, row_start + a_col < n, row_start < n)
+        ok2 = has & (b_col != a_col) & (row_start + b_col < n)
+        xs = np.empty((buckets, 2), dtype=float)
+        yv = np.empty((buckets, 2), dtype=float)
+        ok = np.zeros((buckets, 2), dtype=bool)
+        xs[:, 0] = base + a_col
+        yv[:, 0] = mat[rows, a_col]
+        ok[:, 0] = ok1
+        xs[:, 1] = base + b_col
+        yv[:, 1] = mat[rows, b_col]
+        ok[:, 1] = ok2
+        keep = ok.ravel()
+        return xs.ravel()[keep], yv.ravel()[keep]
+
+    @classmethod
+    def _wave_xy(cls, y, lo=0, hi=None):
+        """取 [lo, hi) 区间用于绘制的 (x, y, 是否压缩)。
+
+        点数不超过 2 * PLOT_BUCKETS 时原样返回；否则做 min/max 包络。
+        """
+        n = len(y)
+        if hi is None:
+            hi = n
+        lo = min(max(int(lo), 0), n)
+        hi = min(max(int(hi), lo), n)
+        m = hi - lo
+        if m <= 0:
+            return np.empty(0), np.empty(0), False
+        if m <= cls.PLOT_BUCKETS * 2:
+            return np.arange(lo + 1, hi + 1, dtype=float), y[lo:hi], False
+        xs, yv = cls._minmax_env(y[lo:hi], cls.PLOT_BUCKETS, off=lo)
+        return xs, yv, True
+
+    def _bind_wave_zoom(self, ax):
+        """给子图绑 xlim 变化回调：缩放后按可见范围重新取包络。
+
+        每次 `_plot_wave` 都是在 `ax.clear()` 之后，clear 会把旧回调清掉，
+        所以这里每次重新连接一次即可（重复连接也只是幂等的重采样）。
+        """
+        def _on_xlim(_ax):
+            try:
+                self._wave_zoom_resample(_ax)
+            except Exception:       # noqa: BLE001
+                pass
+
+        ax.callbacks.connect("xlim_changed", _on_xlim)
+
+    def _wave_zoom_resample(self, ax):
+        """按当前 xlim 重取该子图的绘制数据（放大后能看到原始细节）。"""
+        y = getattr(ax, "_gv_wave_raw", None)
+        line = getattr(ax, "_gv_wave_line", None)
+        if y is None or line is None or line.axes is not ax:
+            return
+        x0, x1 = ax.get_xlim()
+        if not (np.isfinite(x0) and np.isfinite(x1)):
+            return
+        n = len(y)
+        lo = min(max(int(np.floor(x0 - 1)), 0), n)
+        hi = min(max(int(np.ceil(x1)), lo), n)
+        if (lo, hi) == getattr(ax, "_gv_wave_span", None):
+            return
+        ax._gv_wave_span = (lo, hi)
+        x, yv, _ds = self._wave_xy(y, lo, hi)
+        line.set_data(x, yv)
+
+    def _plot_wave(self, ax, y, color, linewidth, marker=None,
+                   markersize=None):
+        """画一条波形：超长时先做包络降采样，并记录原始 y 供缩放重取。
+
+        返回是否发生了降采样（调用方拿它给标题/状态栏加提示）。
+        """
+        x, yv, ds = self._wave_xy(y)
+        line, = ax.plot(x, yv, color=color, linewidth=linewidth,
+                        marker=marker, markersize=markersize)
+        ax._gv_wave_raw = y
+        ax._gv_wave_line = line
+        ax._gv_wave_span = (0, len(y))
+        self._bind_wave_zoom(ax)
+        return ds
+
 
     def _sync_canvas(self):
         """让 Figure / 位图与画布当前尺寸对齐，并按新高度重排边距。"""
@@ -445,10 +559,10 @@ class WavePageMixin:
         每路必须按自己的长度设 x 范围，不能统一用 strain 的长度。
         """
         n_imu = len(imu)
-        x_imu = np.arange(1, n_imu + 1, dtype=float)
         mx, _my = self._manual_lims()   # X 全局；Y 按通道各取各的
         # 横轴左右界：按本块点数，两边各留 5% 画面
         x_lo, x_hi, _ = self._x_range_for("imu", n_imu)
+        self._wave_downsampled = False
 
         for ch, ax in self.imu_axes.items():
             ax.clear()
@@ -458,19 +572,27 @@ class WavePageMixin:
                 if np.isfinite(col).any():
                     y = self._series(col)
             if y is not None:
-                ax.plot(x_imu, y, color=IMU_COLORS[ch], linewidth=1.3,
-                        marker="o" if n_imu <= 200 else None, markersize=2.2)
+                title = ""
+                if n_imu:
+                    ds = self._plot_wave(
+                        ax, y, IMU_COLORS[ch], 1.3,
+                        marker="o" if n_imu <= 200 else None,
+                        markersize=2.2)
+                    self._wave_downsampled = self._wave_downsampled or ds
+                    if ds:
+                        title = f"  ·  {n_imu} 点"
                 ymin, ymax = np.nanmin(y), np.nanmax(y)
                 ax.set_title(
                     f"{IMU_TITLES[ch]}    "
                     f"min={ymin:.0f}  max={ymax:.0f}  "
-                    f"均值={np.nanmean(y):.1f}",
+                    f"均值={np.nanmean(y):.1f}{title}",
                     fontsize=9.5, fontweight="bold")
                 pad = self._pad_for(ymax - ymin)
                 ax.set_ylim(ymin - pad, ymax + pad)
                 ax.set_xlim(x_lo, x_hi)
                 my = self._manual_ylim(ch)
                 self._apply_manual(ax, mx, my)
+                self._wave_zoom_resample(ax)
                 self._note_out_of_range(ax, ymin, ymax, my)
             else:
                 ax.set_title(f"{IMU_TITLES[ch]}  (本块无数据)", fontsize=9.5)
@@ -488,13 +610,14 @@ class WavePageMixin:
         n = len(strain)
         if n:
             raw = self._series(strain[:, 2])
-            ax.plot(np.arange(1, n + 1, dtype=float), raw,
-                    color=STRAIN_COLOR, linewidth=1.4,
-                    marker="o", markersize=2.4)
+            ds = self._plot_wave(ax, raw, STRAIN_COLOR, 1.4,
+                                 marker="o", markersize=2.4)
+            self._wave_downsampled = self._wave_downsampled or ds
             ax.set_title(
                 f"{self._strain_name()}    min={raw.min():.0f}  "
                 f"max={raw.max():.0f}  "
-                f"均值={raw.mean():.1f}  峰峰值={raw.max() - raw.min():.0f}",
+                f"均值={raw.mean():.1f}  峰峰值={raw.max() - raw.min():.0f}"
+                + (f"  ·  {n} 点" if ds else ""),
                 fontsize=10, fontweight="bold")
             pad = self._pad_for(raw.max() - raw.min())
             ax.set_ylim(raw.min() - pad, raw.max() + pad)
@@ -502,6 +625,7 @@ class WavePageMixin:
             ax.set_xlim(x0, x1)
             my = self._manual_ylim("strain")
             self._apply_manual(ax, mx, my)
+            self._wave_zoom_resample(ax)
             self._note_out_of_range(ax, float(raw.min()), float(raw.max()), my)
             if mx:
                 ax.set_xlabel(f"点序号 ({mx[0]:g}~{mx[1]:g})", fontsize=8.5)
@@ -518,6 +642,7 @@ class WavePageMixin:
         """单通道大图：只看应变片或某一轴。"""
         ax = self.ax_single
         ax.clear()
+        self._wave_downsampled = False
 
         ch = self.view_mode
         if ch == "strain":
@@ -546,13 +671,14 @@ class WavePageMixin:
 
         y = self._series(y0)
         n = len(y)
-        ax.plot(np.arange(1, n + 1, dtype=float), y, color=color,
-                linewidth=1.2, marker="o" if n <= 200 else None,
-                markersize=2.4)
+        ds = self._plot_wave(ax, y, color, 1.2,
+                             marker="o" if n <= 200 else None,
+                             markersize=2.4)
+        self._wave_downsampled = ds
         ax.set_title(
             f"{title}    min={y.min():.0f}  max={y.max():.0f}  "
             f"均值={y.mean():.1f}  峰峰值={y.max() - y.min():.0f}  "
-            f"（{n} 点）",
+            f"（{n} 点{'，压缩显示' if ds else ''}）",
             fontsize=11, fontweight="bold")
         pad = self._pad_for(y.max() - y.min())
         ax.set_ylim(y.min() - pad, y.max() + pad)
@@ -562,6 +688,7 @@ class WavePageMixin:
         mx, my = self._manual_lims()
         my = self._manual_ylim(ch)
         self._apply_manual(ax, mx, my)
+        self._wave_zoom_resample(ax)
         self._note_out_of_range(ax, float(y.min()), float(y.max()), my)
         if mx:
             ax.set_xlabel(f"点序号 ({mx[0]:g}~{mx[1]:g})", fontsize=9)

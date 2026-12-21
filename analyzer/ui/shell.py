@@ -301,10 +301,20 @@ class ShellMixin:
         self._dir_nodes = {}
         self._dir_job = None            # 选中文件的防抖句柄
 
+        head = tk.Frame(side, bg="#f3f3f3")
+        head.pack(fill=tk.X, padx=8, pady=(8, 4))
         self.dir_var = tk.StringVar(value="未选择目录")
-        tk.Label(side, textvariable=self.dir_var, bg="#f3f3f3", fg="#555555",
+        tk.Label(head, textvariable=self.dir_var, bg="#f3f3f3", fg="#555555",
                  font=(UI_FONT, 8), anchor="w", justify="left",
-                 wraplength=260).pack(fill=tk.X, padx=8, pady=(8, 4))
+                 wraplength=205).pack(side=tk.LEFT, fill=tk.X, expand=True)
+        # 目录里的文件可能被删掉 / 新增，Tk 列表不会自己同步：给个刷新键
+        b_ref = ttk.Button(head, text="刷新", width=5, style="GV.TButton",
+                           command=self._refresh_dir_list)
+        b_ref.pack(side=tk.RIGHT, padx=(4, 0))
+        ToolTip(b_ref,
+                "重新扫描当前目录（含子目录）。\n"
+                "文件被删掉 / 新增后点这里，左侧列表马上同步；\n"
+                "也可以把焦点放到列表上按 F5。")
 
         foot = tk.Frame(side, bg="#f3f3f3")
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=8)
@@ -340,6 +350,7 @@ class ShellMixin:
         sbv.grid(row=0, column=1, sticky="ns")
         sbh.grid(row=1, column=0, sticky="ew")
         self.dir_tree.bind("<Double-1>", self._on_dir_tree_open)
+        self.dir_tree.bind("<F5>", lambda e: self._refresh_dir_list())
         # 选中即算：点中哪个文件就直接解析、出波形 / 频谱 / 计算曲线，
         # 不用再点「计算此文件」，也不用再点计算页的「绘图」
         self.dir_tree.bind("<<TreeviewSelect>>", self._on_dir_tree_select)
@@ -356,26 +367,46 @@ class ShellMixin:
             folder = filedialog.askdirectory(title="选择日志目录", parent=self)
         if not folder:
             return
+        self._dir_folder = folder
+        self._refresh_dir_list()
+
+    def _refresh_dir_list(self, keep_paths=None):
+        """重新扫描当前目录并刷新左侧列表（文件被删 / 新增后同步）。
+
+        返回 True 表示扫描成功。原来的选中项按路径保留（还在的继续选中），
+        已经被删掉的节点自然消失。
+        """
+        folder = self._dir_folder
+        if not folder:
+            messagebox.showinfo("提示", "请先点「打开目录」选一个文件夹",
+                                parent=self)
+            return False
         try:
             items = scan_log_folder(folder)
         except OSError as e:
             messagebox.showerror("错误", f"扫描文件夹失败：\n{e}", parent=self)
-            return
-        self._dir_folder = folder
-        self._fill_dir_tree(items)
+            return False
+        if keep_paths is None:
+            keep_paths = []
+            for iid in self.dir_tree.selection():
+                node = self._dir_nodes.get(iid)
+                if node and node.get("path"):
+                    keep_paths.append(node["path"])
+        self._fill_dir_tree(items, keep_paths=keep_paths)
         name = os.path.basename(os.path.abspath(folder)) or folder
         if items:
             self.dir_var.set(f"{name}　·　{len(items)} 个文件")
         else:
-            self.dir_var.set(f"{name}　·　没有 .log / .txt")
+            self.dir_var.set(f"{name}　·　没有日志 / IMU CSV")
+        return True
 
-
-    def _fill_dir_tree(self, items):
+    def _fill_dir_tree(self, items, keep_paths=None):
         """按相对路径逐级建树。文件夹是父节点，日志是叶子。"""
         tree = self.dir_tree
         tree.delete(*tree.get_children())
         self._dir_nodes = {}
         folders = {}
+        path_iids = {}
 
         def ensure_dir(rel):
             rel = rel.replace("\\", "/").strip("/")
@@ -388,11 +419,10 @@ class ShellMixin:
             iid = "dir:" + rel
             tree.insert(parent, "end", iid=iid, text=name, open=False)
             folders[rel] = iid
-            self._dir_nodes[iid] = {
-                "kind": "dir",
-                "path": os.path.join(self._dir_folder,
-                                     rel.replace("/", os.sep)),
-            }
+            dpath = os.path.join(self._dir_folder,
+                                 rel.replace("/", os.sep))
+            self._dir_nodes[iid] = {"kind": "dir", "path": dpath}
+            path_iids[dpath] = iid
             return iid
 
         for it in items:
@@ -406,8 +436,18 @@ class ShellMixin:
                 "path": it["path"],
                 "dir": os.path.dirname(it["path"]),
             }
+            path_iids[it["path"]] = iid
         for child in tree.get_children(""):
             tree.item(child, open=True)
+
+        # 刷新后尽量保持原来的选中项（文件还在才选）
+        picks = []
+        for p in keep_paths or ():
+            iid = path_iids.get(p)
+            if iid and tree.exists(iid):
+                picks.append(iid)
+        if picks:
+            tree.selection_set(picks)
 
 
     def _dir_selected(self):
@@ -465,6 +505,13 @@ class ShellMixin:
         """目录里选中文件后真正打开它；已经开着同一个文件就不重复解析。"""
         self._dir_job = None
         if getattr(self, "_folder_busy", False):
+            return
+        if not os.path.isfile(path):
+            # 选中之后文件被外部删掉了：顺手刷新列表，别去解析一个不存在的文件
+            self._refresh_dir_list(keep_paths=[path])
+            messagebox.showinfo(
+                "文件已不存在", f"这个文件已经被删掉或移走：\n{path}\n\n左侧列表已刷新。",
+                parent=self)
             return
         cur = getattr(self.log, "path", None)
         try:
@@ -1129,10 +1176,11 @@ class ShellMixin:
     def open_file(self):
         # 允许一次多选：选了几个就当成一批合并计算（同一坐标的数据首尾相接）
         paths = filedialog.askopenfilenames(
-            title="选择网格日志文件（可 Ctrl/Shift 多选）",
+            title="选择日志 / IMU 数据文件（可 Ctrl/Shift 多选）",
             initialfile="pres_wave.log",
-            filetypes=[("日志文件", "*.log"), ("文本文件", "*.txt"),
-                       ("所有文件", "*.*")],
+            filetypes=[("日志与 IMU CSV", "*.log *.txt *.csv"),
+                       ("日志文件", "*.log"), ("IMU 数据 CSV", "*.csv"),
+                       ("文本文件", "*.txt"), ("所有文件", "*.*")],
         )
         if not paths:
             return
@@ -1193,13 +1241,13 @@ class ShellMixin:
                 "错误",
                 "该文件没有解析到任何数据块。\n"
                 "支持：probe 块（新采集固件）、#PT 块（PRTOUCH_GRID_LOG）、"
-                "以及 === POINT #N === 采集记录格式。",
+                "=== POINT #N === 采集记录格式，以及实时采集保存的 IMU CSV。",
                 parent=self)
             self._set_file_label("未打开文件")
             return
 
         kind_map = {"probe": "probe", "grid": "网格", "point": "采集记录",
-                    "presbuf": "presbuf（无坐标）"}
+                    "presbuf": "presbuf（无坐标）", "imu_csv": "IMU 实时采集 CSV"}
         self._attach_log(log, name, kind_map.get(getattr(log, "fmt", "grid"),
                                                  "网格"))
 
@@ -1327,6 +1375,11 @@ class ShellMixin:
         elif fmt == "presbuf":
             info = (f"{name}   |   {kind}   |   {log.n_blocks} 块"
                     f"（按文件顺序全部显示）{drop_note}")
+        elif fmt == "imu_csv":
+            pts_txt = " / ".join(str(p.get("label") or p["point"])
+                                 for p in log.points)
+            info = (f"{name}   |   {kind}   |   {pts_txt}"
+                    f"   |   共 {getattr(log, 'n_rows', 0)} 点（原始值）")
         elif runs:
             info = (f"{name}   |   {kind}  |   {log.point_total()} 测点 × "
                     f"{smax} 采样   |   共 {max(runs)} 次调平{drop_note}")
@@ -1582,10 +1635,17 @@ class ShellMixin:
 
         # 全局位置（跨测点连续编号）—— 滚轮 / 方向键翻的就是这个序号
         # 后面再带一句「本测点第几次」，滚轮时一眼看出这个点还剩多少次
-        pt_cnt = self.log.sample_total(blk["point"]) or 0
-        self.pos_var.set(
-            f"第 {self.cur_idx + 1}/{self.log.n_blocks} 条"
-            f"　·　测点 {blk['point']} 第 {blk['sample']}/{pt_cnt} 次")
+        fmt = getattr(self.log, "fmt", "grid")
+        if fmt == "imu_csv":
+            lbl = blk.get("label") or ""
+            self.pos_var.set(
+                f"第 {self.cur_idx + 1}/{self.log.n_blocks} 条"
+                f"　·　测点 {blk['point']} {lbl}".rstrip())
+        else:
+            pt_cnt = self.log.sample_total(blk["point"]) or 0
+            self.pos_var.set(
+                f"第 {self.cur_idx + 1}/{self.log.n_blocks} 条"
+                f"　·　测点 {blk['point']} 第 {blk['sample']}/{pt_cnt} 次")
 
         # 同步调平下拉（只有带 run 的 probe 文件才有）
         if self.log.runs and self.log.fmt == "probe":
@@ -1601,7 +1661,6 @@ class ShellMixin:
             self._draw_single(strain, imu)
 
         # ---- 总标题 ----
-        fmt = getattr(self.log, "fmt", "grid")
         if fmt == "probe":
             extra = f"第 {blk['sample']} 次采集"
             run = blk.get("run") or 0
@@ -1622,11 +1681,17 @@ class ShellMixin:
             ztxt = f"  z={z:.4f}" if z is not None else ""
             extra = (f"第 {blk['sample']} 次采样{ztxt}"
                      f"    ← {blk.get('src_name') or '—'}")
+        elif fmt == "imu_csv":
+            extra = f"连续采样 · 共 {blk.get('rows', 0)} 点"
+            if getattr(self, "_wave_downsampled", False):
+                extra += " · 波形按像素压缩显示，放大可看细节"
         else:
             extra = f"第 {blk['sample']} 次采样    z={blk['z']:.4f}"
         rev = "    倒序" if self.reverse_var.get() else ""
         # 有的老日志（扁平记录、没有 POINT 分组头）没有 X/Y，别让它炸
-        if blk.get("x") is None or blk.get("y") is None:
+        if fmt == "imu_csv" and blk.get("label"):
+            coord = f"({blk['label']})"
+        elif blk.get("x") is None or blk.get("y") is None:
             coord = "(无坐标)"
         else:
             coord = f"(X={blk['x']:.1f}, Y={blk['y']:.1f})"
@@ -1657,6 +1722,8 @@ class ShellMixin:
         老日志（扁平记录、没有 `=== POINT #N X= Y= ===` 分组头）没有坐标，
         这时给「无坐标」而不是让 `f"{None:.3f}"` 抛 TypeError。
         """
+        if blk.get("label"):
+            return f"   {blk['label']}"
         if blk.get("x") is None or blk.get("y") is None:
             return "   无坐标"
         s = f"   X={blk['x']:.3f}  Y={blk['y']:.3f}"
@@ -1699,7 +1766,10 @@ class ShellMixin:
         for p in self.log.points:
             xs = f"{p['x']:g}" if p.get("x") is not None else "—"
             ys = f"{p['y']:g}" if p.get("y") is not None else "—"
-            labels.append(f"#{p['point']}    X={xs}    Y={ys}")
+            if p.get("label"):
+                labels.append(f"#{p['point']}    {p['label']}")
+            else:
+                labels.append(f"#{p['point']}    X={xs}    Y={ys}")
             ids.append(p["point"])
         pt_var = tk.StringVar()
         combo = ttk.Combobox(row, textvariable=pt_var, values=labels,
