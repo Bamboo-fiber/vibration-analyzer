@@ -263,6 +263,38 @@ def main():
             bs[0]["f"], bs[0]["share"], bs[1]["f"], bs[1]["share"])
 
     check("选中段频段识别", _seg_bands)
+
+    def _formula_metrics():
+        """统计新口径：只认计算页公式结果 y，前 95% / 后 5% 取幅值最大当噪声/信号。"""
+        from analyzer.dsp.metrics import formula_metrics
+        fs = 1000.0
+        tt = np.arange(600) / fs
+        rng = np.random.default_rng(3)
+        sig = 2000.0 + rng.standard_normal(600) * 2.0
+        sig[-30:] += 1000.0
+        # 1) 恒等公式：没有任何额外差分/平方，直接是 |x| 的前 95% / 后 5%
+        m = formula_metrics(sig, tt, fs, expr="az", axis="az")
+        a = np.abs(sig)
+        k = int(round(0.95 * a.size))
+        assert abs(m["noise"] - a[:k].max()) < 1e-9, (m["noise"], a[:k].max())
+        assert abs(m["peak"] - a[k:].max()) < 1e-9, (m["peak"], a[k:].max())
+        assert abs(m["snr"] - a[k:].max() / a[:k].max()) < 1e-9
+        # 2) 长度会变短的公式（diff）也按结果长度切
+        m2 = formula_metrics(sig, tt, fs, expr="abs(diff(az))", axis="az")
+        d = np.abs(np.diff(sig))
+        k2 = int(round(0.95 * d.size))
+        assert abs(m2["noise"] - d[:k2].max()) < 1e-9
+        assert abs(m2["peak"] - d[k2:].max()) < 1e-9
+        # 3) 带 NaN 的公式（baseline 开头空位）只用有值的点取最大
+        m3 = formula_metrics(sig, tt, fs, expr="baseline(az, 32)", axis="az")
+        assert np.isfinite(m3["noise"]) and np.isfinite(m3["snr"]), m3["noise"]
+        # 4) 不给公式：默认只做陷波，不做差分平方（峰值不会冲到 1e5 量级）
+        m4 = formula_metrics(sig, tt, fs, f0=125, q=20)
+        assert np.isfinite(m4["snr"]) and m4["snr"] < 5, m4["snr"]
+        return "恒等 %.0f / %.0f SNR %.2f" % (m["noise"], m["peak"], m["snr"])
+
+    check("统计口径｜公式前95后5", _formula_metrics)
+
     cb = check("filter_chain 嵌套基线", filter_chain,
                "notch(baseline(az, 32), 125, 20.8333)")
     check("先 base 后 notch", lambda: cb[0] == "az"
@@ -422,6 +454,47 @@ def main():
         return txt2[:48]
 
     check("基线后应用滤波", _filt_after_baseline)
+
+    def _stat_formula_sync():
+        """计算页公式变了 → 统计页按新公式（结果 y 的 |前95%| / |后5%|）重算。"""
+        from analyzer.config import IMU_CHANNELS, IMU_COL0
+        from analyzer.dsp.metrics import formula_metrics
+        from analyzer.dsp.spectrum import _estimate_fs
+        by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}
+        nb.select(by_name["计算"])
+        root.update()
+        cp = win.calc_panel
+        cp.expr_text.delete("1.0", "end")
+        cp.expr_text.insert("1.0", "notch(az, 125, 20)")
+        cp.plot()
+        root.update()
+        prm = win._parse_calc_expr()
+        assert prm and prm["expr"] == "notch(az, 125, 20)" \
+            and prm["ch"] == "az", prm
+        nb.select(by_name["统计"])
+        root.update()
+        win._stat_go(force=True)
+        t0 = time.time()
+        while getattr(win, "_stat_busy", False) and time.time() - t0 < 30:
+            root.update()
+            time.sleep(0.02)
+        assert not win._stat_busy, "统计没算完"
+        assert win._stat_rows, "统计没结果"
+        row = win._stat_rows[0]
+        _s, imu = win.log.load_block(row["idx"])
+        tt = imu[:, 1].astype(float)
+        az = imu[:, IMU_COL0 + IMU_CHANNELS.index("az")].astype(float)
+        mm = formula_metrics(az, tt, _estimate_fs(tt),
+                             expr="notch(az, 125, 20)", axis="az")
+        got = row["m"]["az"]
+        assert abs(got["noise"] - mm["noise"]) < 1e-6 * max(1.0, abs(mm["noise"])), (
+            got["noise"], mm["noise"])
+        assert abs(got["peak"] - mm["peak"]) < 1e-6 * max(1.0, abs(mm["peak"])), (
+            got["peak"], mm["peak"])
+        return "块 0 噪声 %.1f 峰 %.1f SNR %.2f" % (
+            got["noise"], got["peak"], got["snr"])
+
+    check("统计按计算页公式重算", _stat_formula_sync)
 
     def _spec_bands():
         """频谱页：框选不改 N/df，只多出色带标出选中段频段。"""

@@ -24,7 +24,7 @@ from analyzer.dsp.filters import _make_filters, filter_chain
 from analyzer.dsp.linecancel import SCAN_MERGE_HZ, _fit_window, auto_lines
 from analyzer.dsp.metrics import (
     METRIC_DEFAULTS, RATIO_HEAD, RATIO_K_MAX, RATIO_K_MIN, RATIO_WIN,
-    block_metrics, ratio_metrics,
+    formula_metrics, ratio_metrics,
 )
 from analyzer.dsp.spectrum import _estimate_fs, _find_peaks, _peak_share
 from analyzer.dsp.strain import (
@@ -55,18 +55,19 @@ class StatPageMixin:
           当前测点 —— 只看当前测点的每一次采集，逐次 SNR 柱状图 + 明细表
                       （右下角文本区仍是以前那块单块统计，一字未改）。
 
-        指标公式与「计算」页共用 energy_envelope()：
+        指标口径（2.6.6 起）——只认「计算」页当前的公式：
 
-            n = movmean(square(diff(notch(x, f0, Q))), smooth)
-            噪声 = max(n 前 100-tail%)   撞击峰 = max(n 后 tail%)
-            SNR  = 撞击峰 / 噪声         通过 = SNR >= 阈值
+            y     = 计算页表达式作用在每块数据上的结果
+            噪声  = max(|y| 的前 100-tail%)    撞击峰 = max(|y| 后 tail%)
+            SNR   = 撞击峰 / 噪声             通过 = SNR >= 阈值
 
-        **f0 / Q / smooth 不在这一页调**：它们只认「计算」页的表达式，
-        计算页按「绘图」后 `_calc_to_stat()` 会把参数和原文同步过来
+        不再内置 ``movmean(square(diff(notch(x, f0, Q))), smooth)`` 那套
+        差分 + 平方 + 滑动平均；计算页公式写成什么就按什么算，统计页只负责
+        前后分段、阈值和抽样。
+        计算页按「绘图」后 `_calc_to_stat()` 会把公式原文和参数同步过来
         （存在 `_calc_prm`），底部灰色那行显示的就是计算页的公式。
         统计页只留三个自己的开关：尾段 %（撞击段怎么切）、每点最多块（抽样）、
         记录范围（要不要把应变片失效的那几条算进去）。
-        计算页还没设公式时退回 METRIC_DEFAULTS（250 Hz / Q=6 / 平滑 2 点）。
 
         SNR 阈值只改判据、不重算指标 —— 拖滑块热点图立刻跟着变。
         「记录范围」也一样：应变片判据在后台算指标时就一并算好存在
@@ -141,8 +142,8 @@ class StatPageMixin:
         ToolTip(self.stat_ch_combo,
                 "统计用哪个轴。\n"
                 "\n"
-                "公式不变：陷波频率、Q、平滑点全部还是计算页那一条表达式里的，\n"
-                "这里只把「轴」代进去（比如计算页写 notch(ay, 250, 6)，\n"
+                "公式不变：用的就是计算页那一条表达式，\n"
+                "这里只把公式里的轴代进去（比如计算页写 notch(ay, 250, 6)，\n"
                 "这里选 AZ 就按 notch(az, 250, 6) 算）。\n"
                 "\n"
                 "换轴不用重算：一次重算会把文件里所有轴一起算好，\n"
@@ -181,9 +182,9 @@ class StatPageMixin:
                 "SNR / 成功率：判定结果。左边 SNR 高低、右边过阈值比例，\n"
                 "    一眼看出整张网格哪几格不合格。\n"
                 "\n"
-                "数值：撞击峰 / 噪声：原始量，单位 (ADC)²。\n"
+                "数值：撞击峰 / 噪声：幅值的原始量。\n"
                 "    左图 = 撞击峰（有效信号有多大），右图 = 噪声（底噪有多大），\n"
-                "    两张图共用一个单位（标题和色标上写着 ADC²×1e3 这种），\n"
+                "    两张图共用一个单位（标题和色标上写着 ×1e3 这种），\n"
                 "    格子里的数字就是该测点的撞击峰 / 噪声（按上面「统计量」聚合），\n"
                 "    左右两边的数字可以直接比大小。\n"
                 "    分不清「是信号弱还是噪声大」的时候切过来看：\n"
@@ -303,7 +304,7 @@ class StatPageMixin:
             ToolTip(ent, tip + "\n改完按回车重算。")
             return ent
 
-        # 陷波 Hz / Q / 平滑点 不在统计页调：它们由「计算」页的公式决定，
+        # 公式不在统计页调：用哪条表达式由「计算」页决定，
         # 计算页一绘图就自动同步过来（见 _calc_to_stat）。这里只留
         # 「撞击段怎么切」和「大文件抽多少块」两个统计侧参数。
         self.stat_tail_var = tk.StringVar(value=f"{METRIC_DEFAULTS['tail']:g}")
@@ -566,11 +567,12 @@ class StatPageMixin:
     # ---------------- 统计页：参数 ----------------
 
     def _stat_params(self):
-        """统计口径 = 计算页的公式（f0 / Q / 平滑点）+ 统计页自己的尾段和抽样。
+        """统计口径 = 计算页的公式（整条表达式原文）+ 统计页自己的尾段和抽样。
 
-        陷波频率、Q、平滑点**不在统计页调**：计算页一绘图就会同步过来
-        （`_calc_to_stat` 把结果存在 `_calc_prm`）。计算页还没设公式时
-        退回 METRIC_DEFAULTS（250 / 6 / 2）。
+        表达式是什么，统计页就按它算（`formula_metrics` 用 eval 求值）：
+        结果 y 的绝对值前 (100-tail)% 取最大当噪声、后 tail% 取最大当信号。
+        计算页一绘图就会同步过来（`_calc_to_stat` 把结果存在 `_calc_prm`）。
+        计算页还没设公式时退回 METRIC_DEFAULTS（250 Hz / Q=6 的陷波）。
         """
         def _f(var, dflt):
             try:
@@ -581,14 +583,17 @@ class StatPageMixin:
 
         prm = dict(f0=METRIC_DEFAULTS["f0"], q=METRIC_DEFAULTS["q"],
                    smooth=METRIC_DEFAULTS["smooth"], chain=None,
+                   expr=None, calc_ch=None,
                    notches=[(METRIC_DEFAULTS["f0"], METRIC_DEFAULTS["q"])])
         calc = getattr(self, "_calc_prm", None)
         if calc:
             pairs = calc.get("notches") or [(calc["f0"], calc["q"])]
             prm.update(f0=float(pairs[0][0]), q=float(pairs[0][1]),
                        smooth=int(calc["smooth"]),
+                       expr=calc.get("expr"), calc_ch=calc.get("ch"),
                        notches=[(float(a), float(b)) for a, b in pairs])
-            # chain 才是真正逐级执行的那份（含 notch / cancel，按作用顺序）
+            # chain 是旧口径的逐级处理链（提取纯陷波 / 对消时用）；
+            # 有 expr 时不再按 chain 自己加差分平方，而是直接 eval 表达式。
             chain = calc.get("chain")
             if chain:
                 prm["chain"] = [(str(k), float(f),
@@ -966,7 +971,7 @@ class StatPageMixin:
 
         指标在重算时已经把文件里**所有**轴一次算完了（`_stat_worker` 里
         `for ch in chans`），所以换轴只是换一列数字来看，立刻出图；
-        公式（陷波频率 / Q / 平滑点）仍然用计算页那一份，只把轴代进去。
+        公式（计算页的表达式）仍然用计算页那一份，只把轴代进去。
 
         顺手把 `_stat_ch_user` 立起来：从这一刻起统计页的轴由用户说了算，
         `_calc_to_stat` 不再跟着计算页的轴把它改回去。
@@ -996,6 +1001,7 @@ class StatPageMixin:
             ops = tuple(("notch", round(float(a), 6), round(float(b), 6))
                         for a, b in pairs)
         return (id(self.log), ops, prm["tail"], prm["smooth"],
+                prm.get("expr") or "",
                 prm["capb"], prm.get("npt", 0), prm.get("trim", 0),
                 prm.get("cut", 0), prm.get("metric_win", 0),
                 # 「对消频段」视图的找线结果是按通道算的，换通道要重算
@@ -1020,7 +1026,7 @@ class StatPageMixin:
         self._stat_rows = []
         self._stat_key = None
         self._stat_set_prog(f"计算中… 0/{self.log.n_blocks}")
-        self._stat_draw_msg("计算中…\n每块按计算页的公式算一遍能量包络，块多时要几秒")
+        self._stat_draw_msg("计算中…\n每块按计算页的公式算一遍，再分前 95% / 后 5%，块多时要几秒")
         threading.Thread(target=self._stat_worker,
                          args=(self._stat_token, prm, list(self._stat_chans),
                                key),
@@ -1146,18 +1152,22 @@ class StatPageMixin:
                 for ch, sig in series.items():
                     arr = np.asarray(sig, dtype=float)
                     fidx = None
+                    fit_win = None
                     if not metric_win:
                         # 拟合段按**这一路自己的点数**算（应变片和 IMU 点数不同）
                         w = _fit_window(arr.size, trim, keep)
                         if w is not None:
                             fidx = np.arange(w[0], w[1])
+                            fit_win = (int(w[0]), int(w[1]))
                     fidx_map[ch] = fidx
-                    m[ch] = block_metrics(arr, t, fs, prm["f0"], prm["q"],
-                                          prm["tail"], prm["smooth"],
-                                          snr_th=prm.get("snr"), filt=filt,
-                                          notches=prm.get("notches"),
-                                          chain=prm.get("chain"),
-                                          fit_idx=fidx)
+                    # 2.6.6 口径：按计算页公式算出 y，前 95% 幅值最大 = 噪声，
+                    # 后 5% 幅值最大 = 信号；不再走能量包络（差分 / 平方 / 滑均）。
+                    m[ch] = formula_metrics(
+                        arr, t, fs, expr=prm.get("expr"),
+                        axis=prm.get("calc_ch") or ch, data=series,
+                        tail=prm["tail"], snr_th=prm.get("snr"), filt=filt,
+                        chain=prm.get("chain"), notches=prm.get("notches"),
+                        f0=prm["f0"], q=prm["q"], fit_win=fit_win)
                 # 「动态阈值」视图：每块多算一遍「峰值 ÷ 底噪」的倍率。
                 # 只多一次 base_sub，比能量包络便宜得多；别的视图不算。
                 rto = None
@@ -1476,20 +1486,22 @@ class StatPageMixin:
     def _stat_expr_for(self, ch, expr, calc_ch):
         """把计算页公式里的「轴」换成统计页当前选的轴，其余原样保留。
 
-        只动 `notch(轴, …)` / `cancel(轴, …)` / `denoise(轴, …)` 的第一个参数
-        （能量包络的固定结构，见 `_parse_calc_expr`）。表达式里没有这些、
-        或者拿不准轴名时原样返回 —— 宁可不换，也不能把公式显示歪了。
+        2.6.6 起统计页按公式原文 eval（`formula_metrics`），单轴公式的轴会被
+        换成当前通道的数据；这里只是让显示的公式跟着一致（选 AZ 时显示
+        notch(az, …) 而不是 notch(ay, …)）。多轴公式（az - ax）不改 ——
+        它是拿各轴的真值算的，换轴名反而会显示歪。
 
-        注意：这里只是**显示**用。真正的计算走 `block_metrics(sig, …)`，
-        轴是靠传进去的那一列信号决定的，和这行字无关。
+        只替换作为独立标识符出现的轴名；没引到或 ch 是 raw 时原样返回。
         """
         if not expr or ch == "raw" or not calc_ch or ch == calc_ch:
             return expr
-        pat = (r"(?i)\b(autocancel|notch|cancel|denoise)\(\s*"
-               + re.escape(str(calc_ch)) + r"\s*([,)])")
+        chans = set(IMU_CHANNELS) | {"raw"}
+        used = {t for t in re.findall(r"[A-Za-z_]\w*", expr) if t in chans}
+        if len(used) != 1:
+            return expr
         try:
-            return re.sub(pat, lambda m: f"{m.group(1)}({ch}{m.group(2)}",
-                          expr, count=1)
+            return re.sub(r"\b" + re.escape(str(calc_ch)) + r"\b",
+                          lambda _m: ch, expr)
         except re.error:
             return expr
 
@@ -1498,11 +1510,11 @@ class StatPageMixin:
         """灰色那行：直接显示**计算页**的公式（统计页不自己拼、也不让改）。
 
         统计页只负责「怎么判」（尾段、阈值）和「抽多少块」，
-        陷波频率 / Q / 平滑点全部以计算页为准。
+        公式原文全部以计算页为准。
 
         通道在统计页是可以换的（`_stat_on_ch`）：换了轴以后，这里把公式里的
         轴名换成当前选的轴再显示 —— 不然选着 AZ 却写着 notch(ay, …)，看着像没生效。
-        除轴以外的部分（频率 / Q / 平滑点 / 外层函数）一个字都不改。
+        除轴以外的部分（公式其余字符）一个字都不改。
 
         整行的结构固定两段：**计算页公式原文** + 「噪声 / 撞击峰 / SNR」三句判据解释。
         公式后面不加任何注脚（多级陷波也不加），公式长什么样就显示什么样。
@@ -1517,8 +1529,7 @@ class StatPageMixin:
                 head += f"（轴 → {name}）"
         else:
             head = (f"公式（计算页）：还没设 → 暂用默认 "
-                    f"notch({name}, {prm['f0']:g}, {prm['q']:g})，"
-                    f"movmean 平滑 {prm['smooth']} 点")
+                    f"notch({name}, {prm['f0']:g}, {prm['q']:g})")
         # 这一段**只放公式原文 + 判据解释**（10-31 用户要求）：多级陷波时
         # 不要再追加「［实际陷波 …］」之类的注脚，公式长什么样就写什么样，
         # 后面固定跟「噪声 / 撞击峰 / SNR」三句说明。
@@ -1534,8 +1545,8 @@ class StatPageMixin:
                    f"{prm['tail']:g}%)")
         else:
             txt = (f"{head}"
-                   f"　　噪声 = max(n 前 {100 - prm['tail']:g}%)"
-                   f"　　撞击峰 = max(n 后 {prm['tail']:g}%)"
+                   f"　　噪声 = max(|y| 前 {100 - prm['tail']:g}%)"
+                   f"　　撞击峰 = max(|y| 后 {prm['tail']:g}%)"
                    f"　　SNR = 撞击峰 / 噪声")
         try:
             self.stat_formula.configure(text=txt)
@@ -2411,7 +2422,7 @@ class StatPageMixin:
 
           SNR / 成功率 —— 左 SNR、右成功率，看「哪一格不合格」；
           数值         —— 左撞击峰、右噪声，看「信号有多强 / 底噪有多大」，
-                          按「统计量」聚合，格子里的数字就是 ADC² 的值；
+                          按「统计量」聚合，格子里的数字就是幅值；
           SG           —— 左应变片有效率、右 SNR，看「探头到底抬起来没有」，
                           下面的柱状图换成每个点的台阶信噪比（跳变 ÷ 噪声）。
                           SG 这组按**全部记录**算（`rows_all`，含失效），
@@ -2501,7 +2512,7 @@ class StatPageMixin:
                 f"SNR（{agg}，{ch.upper()}）　绿 = 高 / 红 = 低",
                 "RdYlGn", log=True)
         elif numeric:
-            # 两张图**共用一个单位**（10-31 用户要求）：左右读的是同一批 ADC² 值，
+            # 两张图**共用一个单位**（10-31 用户要求）：左右读的是同一批幅值，
             # 一个 ×1e6 一个 ×1e3 就没法横向比「撞击峰是噪声的几倍」。
             # 幂次取两张里小的那个（保噪声的精度），峰值被抬成 6 位数才往上提一档。
             sp, up = self._stat_scale_shared(PK, NZ)
@@ -2529,12 +2540,12 @@ class StatPageMixin:
 
             self._stat_heat(
                 ax1, xs, ys, PK / sp, CNT,
-                f"撞击峰（{agg}，ADC²{up}）　亮 = 有效信号强",
-                "YlGnBu", log=True, fmt=_cell, cbar_label=f"ADC²{up}")
+                f"撞击峰（{agg}，幅值{up}）　亮 = 有效信号强",
+                "YlGnBu", log=True, fmt=_cell, cbar_label=f"幅值{up}")
             self._stat_heat(
                 ax2, xs, ys, NZ / sn, CNT,
-                f"噪声（{agg}，ADC²{up}）　亮 = 底噪大",
-                "Oranges", log=True, fmt=_cell, cbar_label=f"ADC²{up}")
+                f"噪声（{agg}，幅值{up}）　亮 = 底噪大",
+                "Oranges", log=True, fmt=_cell, cbar_label=f"幅值{up}")
         else:
             # SNR 用 RdYlGn（红=差 / 绿=好）：整张图偏亮，格子里的字黑底白底都读得清；
             # 语义也和右边成功率图一致，绿色都是「好」。
@@ -2594,7 +2605,7 @@ class StatPageMixin:
                                      if ch in (r.get("m") or {})], dtype=float)
                 sub = (f"数值视图 · {agg}　撞击峰中位 "
                        f"{_fmt_sig(np.nanmedian(peaks) / sp)} / 噪声中位 "
-                       f"{_fmt_sig(np.nanmedian(noises) / sp)} ADC²{up}")
+                       f"{_fmt_sig(np.nanmedian(noises) / sp)} 幅值{up}")
             else:
                 sub = (f"成功率 {rate:.0f}%（SNR ≥ {th:g}）　"
                        f"SNR 中位 {np.median(allsnr):.1f}")
@@ -2611,7 +2622,7 @@ class StatPageMixin:
     def _stat_scale(cls, A):
         """挑一个 10³ 的整数次幂当显示单位，返回 (scale, 后缀)。
 
-        ADC² 的量级动辄上百万，格子里的数字直接印会挤成一团；
+        幅值的量级动辄上百万，格子里的数字直接印会挤成一团；
         统一除一个 10³ 的幂、把单位写进标题和色标，读起来才不费劲。
         后缀写成 ASCII 的 ×1e6：matplotlib 默认字体没有上标 ⁶，
         用 Unicode 上标会渲染成方框。
@@ -2634,7 +2645,7 @@ class StatPageMixin:
     def _stat_scale_shared(cls, *arrays):
         """给几张**同量纲**的图挑同一个显示单位，返回 (scale, 后缀)。
 
-        「数值」视图左右两张读的是同一批 ADC² 值，单位必须一致，否则
+        「数值」视图左右两张读的是同一批幅值，单位必须一致，否则
         左边 ×1e6、右边 ×1e3，看着像两套数据，也没法一眼比出「撞击峰是
         噪声的几倍」。所以这里不用 `_stat_scale` 各挑各的，而是：
         取各张里**最小**的幂次（保小量级那张的精度），只有当大量级那张
@@ -2673,7 +2684,7 @@ class StatPageMixin:
         色标深色端（深蓝、深红）也能看清，不会出现黑字糊在深蓝底上。
 
         fmt = 自定义格子文字（「数值」视图用，值已被除过显示单位）；
-        cbar_label = 色标轴上写单位（例如 ADC²×10⁶）。
+        cbar_label = 色标轴上写单位（例如 幅值×10⁶）。
         """
         from matplotlib.colors import LogNorm
         from matplotlib import patheffects as pe
@@ -2854,7 +2865,7 @@ class StatPageMixin:
     def _stat_bars(self, ax, rows, ch, th):
         """每个测点两根柱：噪声（灰）和撞击峰（绿=通过 / 红=不通过）。
 
-        两根柱是同一个单位（ADC²），所以「撞击峰是噪声的几倍」就是 SNR：
+        两根柱是同一个单位（幅值），所以「撞击峰是噪声的几倍」就是 SNR：
           · 灰柱整体抬高 → 是噪声变大了（该查接地 / 屏蔽 / 干扰）；
           · 灰柱不动、彩柱矮下去 → 是撞击能量传不过来（该查结构 / 装法）。
         测点按 Y 分组排成一条，组间留空档并标 Y 值。
@@ -2940,7 +2951,7 @@ class StatPageMixin:
 
         ax.set_xlabel("X (mm)　每组 = 同一 Y 行的测点",
                       fontsize=8.5, labelpad=17)
-        ax.set_ylabel("能量包络 (ADC²，对数)", fontsize=8.5)
+        ax.set_ylabel("幅值 |y|（对数）", fontsize=8.5)
         ax.set_title(f"每个测点的噪声 vs 撞击峰（{ch.upper()}，{agg}）　"
                      f"灰柱越高 = 噪声越大，彩柱越高 = 撞击越强；两者之比 = SNR",
                      fontsize=9.5, fontweight="bold", pad=4)
@@ -3051,7 +3062,7 @@ class StatPageMixin:
 
 
     def _stat_overlay(self, ax, rows, ch, th):
-        """多次采集的能量包络叠在一张图上：绿=通过 / 红=不通过 / 黑=中位。
+        """多次采集的公式结果幅值叠在一张图上：绿=通过 / 红=不通过 / 黑=中位。
 
         只给「当前测点」模式用（那张图是半幅宽，标题要短）。
         """
@@ -3115,14 +3126,14 @@ class StatPageMixin:
                        "峰值对齐": "距撞击峰 (ms)　负 = 撞击前",
                        "窗口归一化": "窗口位置 (%)"}.get(mode, "ms"),
                       fontsize=8.5)
-        ax.set_ylabel("能量包络 (ADC²，对数)", fontsize=8.5)
+        ax.set_ylabel("幅值 |y|（对数）", fontsize=8.5)
         if mode != "窗口归一化":
             ax.axvline(0, color="#ef6c00", lw=1.2, ls="--", zorder=2)
             ax.annotate("撞击时刻（对齐点）", xy=(0, 0.96),
                         xycoords=("data", "axes fraction"),
                         xytext=(-5, 0), textcoords="offset points",
                         fontsize=7.5, color="#e65100", va="top", ha="right")
-        ax.set_title("本测点每次采集的能量曲线（绿 = 通过 / 红 = 不通过 / 黑 = 中位）",
+        ax.set_title("本测点每次采集的公式结果（绿 = 通过 / 红 = 不通过 / 黑 = 中位）",
                      fontsize=8.8, fontweight="bold", pad=4)
         ax.grid(True, alpha=.25)
         ax.tick_params(labelsize=8)
@@ -3336,7 +3347,7 @@ class StatPageMixin:
         排序指标跟着当前视图走：
 
           SNR / 成功率 → SNR
-          数值         → 撞击峰（ADC²）
+          数值         → 撞击峰（幅值）
           SG           → 台阶信噪比（跳变 ÷ 噪声）
 
         返回 True = 填好了；False = 这个坐标在数据里找不到（换了文件之类），
@@ -3566,12 +3577,11 @@ class StatPageMixin:
                     w.writerow(["# 公式（来自计算页）", calc["expr"]])
                 else:
                     w.writerow(["# 公式（默认）",
-                                f"n = movmean(square(diff(notch({ch}, "
-                                f"{prm['f0']:g}, {prm['q']:g}))), "
-                                f"{prm['smooth']})"])
+                                f"y = notch({ch}, {prm['f0']:g}, "
+                                f"{prm['q']:g})"])
                 w.writerow(["# 噪声",
-                            f"max(n 前 {100 - prm['tail']:g}%)"])
-                w.writerow(["# 撞击峰", f"max(n 后 {prm['tail']:g}%)"])
+                            f"max(|y| 前 {100 - prm['tail']:g}%)"])
+                w.writerow(["# 撞击峰", f"max(|y| 后 {prm['tail']:g}%)"])
                 w.writerow(["# SNR", "撞击峰 / 噪声"])
                 w.writerow(["# 通过判据", f"SNR >= {th:g}"])
                 w.writerow(["# 对齐方式", self.stat_align_var.get()])
@@ -3787,14 +3797,13 @@ class StatPageMixin:
                          '</div>')
             parts.append(
                 '<div class="note">'
-                '能量包络 <code>n = movmean(square(diff(notch(x, f0, Q))), 平滑点)</code>'
-                '，单位 (ADC)²。<br>'
-                f'噪声 = max(n 前 {100 - prm["tail"]:g}%)　·　'
-                f'撞击峰 = max(n 后 {prm["tail"]:g}%)　·　SNR = 撞击峰 ÷ 噪声。<br>'
+                '逐块按计算页公式算出结果 <code>y</code>；'
+                f'噪声 = max(|y| 前 {100 - prm["tail"]:g}%)　·　'
+                f'撞击峰 = max(|y| 后 {prm["tail"]:g}%)　·　SNR = 撞击峰 ÷ 噪声。<br>'
                 '两者都取<b>最大值</b>而不是中位数：采集端是固定阈值实时判触发，'
                 '一次毛刺就会误触，用中位数会把这种风险藏起来。<br>'
                 f'热力图视图：{_esc(view_txt)}'
-                '（「数值」视图里格子数字是 ADC²；「SG」视图左图是应变片有效率、'
+                '（「数值」视图里格子数字是幅值；「SG」视图左图是应变片有效率、'
                 '右图是 SNR，按全部记录算，不受「记录范围」影响）<br>'
                 f'统计量取{_esc(agg)}；每点最多算 '
                 f'{prm["capb"] if prm["capb"] else "全部"} 块'
@@ -4096,36 +4105,26 @@ class StatPageMixin:
     # ---------------- 计算页 → 统计页（唯一的口径来源） ----------------
 
     def _parse_calc_expr(self):
-        """从「计算」页的表达式里抠出 通道 / 处理链 / 平滑点数 / 原文。
+        """从「计算」页的表达式里取口径：选哪一行、哪个通道、原文是什么。
 
-        结构上只认「去干扰 + 滑动平均」，但**宽容三种写法**：
+        2.6.6 起统计页只认计算页的**公式原文**（`expr`）——用 eval 直接算出
+        结果 y，再按 95 / 5 取噪声和信号。所以 parses 的核心任务变成了
+        「从可能的多行表达式里挑出该当口径的那一行」。
 
-            movmean(square(diff(notch(notch(ay, 125, 20.83), 250, 41.67))), 5)
-            notch(notch(ay, 125, 20.83), 250, 41.67)      ← 只写陷波也算
-            cancel(cancel(ay, 62.5), 125)                 ← 只写对消也算
-            movmean(square(diff(baseline(ay, 32))), 2)    ← 均值基线也算
+        挑行顺序：
+          1. 同一行里既有处理函数（notch / cancel / deny / autocancel /
+             baseline）又有 movmean 的 —— 老「能量包络」写法的行；
+          2. 任意含处理函数的行（只写 notch 链 / 对消链 / 均值基线）；
+          3. 2.6.6 新增：任意引用了通道变量（ax..gz / raw）的行 ——
+             这样计算页写 `abs(diff(az))`、`movmean(az, 8)`、`az - mean(az)`
+             这类自定义公式时，统计页也照它算，不再要求必须是陷波结构。
 
-        第三种是 11-01 加的（移植 denoise.py）：对消和陷波一样是「去干扰」的一步，
-        统计页必须按同样的顺序做一遍，否则两边算出来的噪声 / 撞击峰对不上。
-        第四种是 11-04 加的：均值基线（baseline）也是链上的一级，只写它、
-        或把它套在陷波 / 对消外面，统计页都照做。
+        仍然顺带解析 chain / notches / f0 / q / smooth：这些给统计页别的
+        功能用（「对消频段」找线、「公式」栏显示、旧代码兜底），但真正的
+        指标计算只吃 `expr` 和 `ch`。
 
-        第二种是 10-31 用户报的坑：计算页只写陷波链（看滤波后的波形），
-        统计页却显示「还没设 → 暂用默认」。现在只要表达式里有处理函数，就把
-        处理链和轴取过来；平滑点取文本里 movmean(..., n) 的 n，找不到用默认
-        （2 点）—— 统计口径本来就是「去干扰 → 差分 → 平方 → 滑动平均」，
-        缺的那几步按定义补上就行，没必要因为少写一层外壳就整条作废。
-
-        处理**可以混着来、可以有任意多级**（`filter_chain` 按作用顺序拆）：
-
-            movmean(square(diff(notch(notch(ay, 125, 20.83), 250, 41.67))), 5)
-                                        └─内层─┘        └─外层─┘
-
-        全部按顺序记进 `chain`，统计页才会逐级照做。原来只用正则抓第一个
-        `notch(标识符, f, Q)`，外层调用（第一个参数是嵌套调用）根本匹配不到
-        —— 于是改外层的频率 / Q，统计页的数一动不动。
-
-        返回 dict(ch, f0, q, notches, chain, smooth, expr)；一个处理函数都找不到返回 None。
+        返回 dict(ch, f0, q, notches, chain, smooth, expr)；一行都认不出来
+        返回 None。
         """
         panel = getattr(self, "calc_panel", None)
         if panel is None:
@@ -4137,7 +4136,7 @@ class StatPageMixin:
         lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         num = r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
         # 平滑点：找以 movmean(..., n) 结尾的行。`.*` 必须贪婪到行尾，
-        # 否则会抓到 notch(ay, 125, 20.83) 里的 20.83
+        # 否则会抓到 notch(ay, 125, 20.83) 里的 20.83。仅作指纹/兼容保留。
         sm = METRIC_DEFAULTS["smooth"]
         for ln in lines:
             m2 = re.search(r"movmean\(.*,\s*(" + num + r")\s*\)\s*$", ln)
@@ -4171,6 +4170,17 @@ class StatPageMixin:
                             q=float(nch[0][1] if nch else METRIC_DEFAULTS["q"]),
                             notches=list(nch), chain=list(ops),
                             smooth=sm, expr=ln)
+        # 2.6.6：任意表达式 —— 一行里引用了哪个通道变量就用哪一列当默认轴。
+        # 计算页默认那一行 `ax + ay - az` 也能被认出来（ch 取第一个出现的 ax）。
+        chans = set(IMU_CHANNELS) | {"raw"}
+        for ln in lines:
+            used = [t for t in re.findall(r"[A-Za-z_]\w*", ln) if t in chans]
+            if not used:
+                continue
+            return dict(ch=used[0].lower(),
+                        f0=float(METRIC_DEFAULTS["f0"]),
+                        q=float(METRIC_DEFAULTS["q"]),
+                        notches=[], chain=[], smooth=sm, expr=ln)
         return None
 
 
@@ -4210,12 +4220,14 @@ class StatPageMixin:
             if not silent:
                 messagebox.showinfo(
                     "提示",
-                    "计算页当前表达式里没找到能量包络结构：\n\n"
-                    "    movmean(square(diff(notch(AY, 250, 6))), 2)\n"
-                    "    movmean(square(diff(cancel(AY, 250))), 2)\n"
-                    "    movmean(square(diff(baseline(AY, 32))), 2)\n\n"
+                    "计算页当前表达式里认不出通道，没法当统计口径：\n\n"
+                    "    需要至少一行引用了 ax / ay / az / gx / gy / gz（或 raw）\n"
+                    "    的表达式，例如：\n\n"
+                    "        notch(ay, 125, 20)\n"
+                    "        movmean(abs(diff(az)), 2)\n"
+                    "        baseline(az, 32)\n\n"
                     "统计页还在用上一次的公式口径（起始点 / 截断点仍然生效）。\n"
-                    "可以在计算页点「能量包络」或「对消」快速运算按钮生成。",
+                    "在计算页写好公式并点「绘图」后会自动同步过来。",
                     parent=self)
             return False
 
@@ -4238,13 +4250,13 @@ class StatPageMixin:
             except tk.TclError:
                 pass
 
-        # 口径只看处理链 / 平滑点。**换轴不算改口径** ——
+        # 口径看计算页公式原文（2.6.6 起）；旧字段 chain / smooth 仍进指纹，
+        # 兼容「还没设公式 → 默认 notch」那条路。**换轴不算改口径** ——
         # 指标对所有轴都算过一遍了，没必要为了换轴重跑几分钟。
-        # 处理链要逐级比：两级陷波里改外层（第二个）也必须触发重算；
-        # notch / cancel 混着写时连「谁先谁后」都算进指纹（顺序影响结果）。
         def _sig(p):
             if not p:
                 return None
+            expr = p.get("expr") or ""
             chain = p.get("chain")
             if chain:
                 ops = tuple((str(k), round(float(f), 6),
@@ -4254,8 +4266,8 @@ class StatPageMixin:
                 pairs = p.get("notches") or [(p.get("f0"), p.get("q"))]
                 ops = tuple(("notch", round(float(a), 6), round(float(b), 6))
                             for a, b in pairs)
-            return (ops, int(p.get("smooth") or 0), int(p.get("trim") or 0),
-                    int(p.get("cut") or 0))
+            return (expr, ops, int(p.get("smooth") or 0),
+                    int(p.get("trim") or 0), int(p.get("cut") or 0))
 
         if old and _sig(old) == _sig(got):
             if follow_ch and self._stat_rows and not self._stat_busy:

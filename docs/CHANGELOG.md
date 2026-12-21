@@ -31,6 +31,34 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.6 — 2026-12-21 · SNR follows the Calculate-tab formula (no diff/square envelope)
+
+`APP_VERSION` 2.6.5 → **2.6.6**. No firmware change.
+
+- **Statistics SNR no longer uses `env = movmean(square(diff(xf)), 2)`.** Every block is
+  now evaluated directly with the Calculate tab's formula: `y` = formula applied to the
+  block, `noise = max(|y| over the first (100-tail)%)`, `signal (peak) = max(|y| over the
+  last tail%)`, `SNR = peak / noise`. No implicit differencing, squaring or moving average
+  is added by the statistics page any more; whatever the formula writes is the only thing
+  that shapes `y` (if the formula itself writes `movmean(square(diff(...)))` that still
+  works and is respected literally).
+- **Any Calculate-tab expression with a channel variable is accepted.** `_parse_calc_expr`
+  still prefers the old filter-chain lines (`notch` / `cancel` / `baseline` / `denoise`),
+  then falls back to the first line referencing `ax..gz` / `raw` — so `abs(diff(az))`,
+  `movmean(az, 8)`, `baseline(notch(az, 125, 20.83), 32)` etc. all feed the statistics.
+  Single-axis formulas are applied to each statistics channel in turn (axis substitution);
+  multi-axis formulas (`az - ay`) use the real per-channel data. When no formula is set,
+  the fallback is a plain `notch(x, 250, 6)` (again without the envelope).
+- **New `formula_metrics()`** in `analyzer/dsp/metrics.py` implements the split (fields match
+  `block_metrics`; `env` is now `|y|`, time axis is length-matched for shortened formulas).
+  `energy_envelope()` / `block_metrics()` are kept for compatibility.
+- Tooltips, chart labels, CSV headers and the HTML report now say 「幅值 / 噪声 = max(|y| 前
+  95%) / 撞击峰 = max(|y| 后 5%)」 instead of 「能量包络 / ADC²」; report and CSV record the
+  exact formula used.
+- Smoke tests: `formula_metrics` on identity / `abs(diff(az))` / `baseline(az, 32)` /
+  fallback-notch cases, and the Statistics tab recomputing from a changed Calculate formula
+  (`notch(az, 125, 20)`) with numbers matching a manual run.
+
 ### 2.6.5 — 2026-12-21 · highlight the frequency bands of a selected time span
 
 `APP_VERSION` 2.6.4 → **2.6.5**. No firmware change.

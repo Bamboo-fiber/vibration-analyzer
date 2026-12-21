@@ -6,7 +6,7 @@
   wavelet.py     小波降噪（haar/db2/db4/db6）、连续小波功率谱
   spectrum.py    幅值谱 / Welch / STFT / 采样率估计 / 主峰搜索
   strain.py      应变片跳变判据与有效率复核
-  metrics.py     陷波 → 能量包络 → 噪声 / 撞击峰 / SNR
+  metrics.py     计算页公式求值 → 幅值前 95% / 后 5% → 噪声 / 信号 / SNR
   mesh.py        网床 25 点解析与二阶曲面拟合
   knee.py        压入位移曲线拐点检测
   probe.py       探针尾部特征（az 尾段、峰值、上升宽度）

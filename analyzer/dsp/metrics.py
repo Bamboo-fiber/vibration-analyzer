@@ -4,14 +4,17 @@
 拆分自原单文件主程序，函数体未改动；改算法只改这里。
 """
 
+import re
+from functools import lru_cache
+
 import numpy as np
 
 from analyzer.dsp.basic import _fill_holes, _movmean, base_sub
-from analyzer.dsp.filters import _make_filters
+from analyzer.dsp.filters import _make_cancels, _make_filters
 from analyzer.dsp.linecancel import auto_cancel, cancel_line
 from analyzer.dsp.spectrum import _estimate_fs
 
-__all__ = ["METRIC_DEFAULTS", "RATIO_HEAD", "RATIO_WIN", "RATIO_K_MIN", "RATIO_K_MAX", "energy_envelope", "block_metrics", "ratio_metrics"]
+__all__ = ["METRIC_DEFAULTS", "RATIO_HEAD", "RATIO_WIN", "RATIO_K_MIN", "RATIO_K_MAX", "energy_envelope", "block_metrics", "ratio_metrics", "formula_metrics"]
 
 
 METRIC_DEFAULTS = {
@@ -77,6 +80,19 @@ def energy_envelope(x, fs=None, f0=None, q=None, smooth=None, filt=None,
     计算页的「起始点 / 截断点」定出那段之后，就靠它传进来。
     """
     arr = np.asarray(x, dtype=float)
+    if arr.size < 4:
+        return arr.copy(), np.zeros(0, dtype=float), False
+    if filt is None:
+        filt = _make_filters(fs)
+    ops = _ops_from_args(f0, q, notches, chain, cancels)
+    xf, ok = _apply_ops(arr, fs, ops, filt=filt, fit_idx=fit_idx)
+    smooth = METRIC_DEFAULTS["smooth"] if smooth is None else int(smooth)
+    env = _movmean(np.square(np.diff(xf)), max(1, smooth))
+    return xf, env, ok
+
+
+def _ops_from_args(f0=None, q=None, notches=None, chain=None, cancels=None):
+    """把 chain / notches / (f0, q) 归一成有序的 ops 列表（内层在前）。"""
     if chain:
         ops = [(str(k), float(f), None if p is None else float(p))
                for k, f, p in chain]
@@ -88,13 +104,18 @@ def energy_envelope(x, fs=None, f0=None, q=None, smooth=None, filt=None,
                 METRIC_DEFAULTS["q"] if q is None else float(q))]
     if cancels:
         ops += [("cancel", float(f), None) for f in cancels]
-    smooth = METRIC_DEFAULTS["smooth"] if smooth is None else int(smooth)
-    if arr.size < 4:
-        return arr.copy(), np.zeros(0, dtype=float), False
+    return ops
+
+
+def _apply_ops(arr, fs, ops, filt=None, fit_idx=None):
+    """按 ops 顺序作用：陷波 / 对消 / 自动对消 / 均值基线。
+
+    只做这些处理，不做差分平方；返回 (处理后数组, 是否全部成功)。
+    """
+    xf = np.asarray(arr, dtype=float).copy()
+    ok = True
     if filt is None:
         filt = _make_filters(fs)
-    xf = arr.copy()
-    ok = True
     for kind, f_, p_ in ops:
         try:
             if kind == "cancel":
@@ -106,7 +127,7 @@ def energy_envelope(x, fs=None, f0=None, q=None, smooth=None, filt=None,
                                  fit_idx=fit_idx)
             elif kind == "base":
                 # ("base", 窗口点数, None)：均值基线。长度不变，两端凑不满
-                # 窗口的点是 NaN —— 后面取最大值要按有值的点算（见 block_metrics）
+                # 窗口的点是 NaN —— 后面取最大值要按有值的点算
                 xf = base_sub(xf, int(f_))
             else:
                 # 陷波是整段滤波，NaN 会被 filtfilt / FFT 撒满全段（均值基线
@@ -120,8 +141,51 @@ def energy_envelope(x, fs=None, f0=None, q=None, smooth=None, filt=None,
         except Exception:   # noqa: BLE001 - fs 未知 / f0 超过奈奎斯特：这一段不做
             ok = False
             break
-    env = _movmean(np.square(np.diff(xf)), max(1, smooth))
-    return xf, env, ok
+    return xf, ok
+
+
+# 表达式里会被当作「通道变量」的标识符（与计算页 env 的键一致）
+_FORMULA_CHANS = frozenset(("ax", "ay", "az", "gx", "gy", "gz", "raw"))
+
+
+@lru_cache(maxsize=48)
+def _compiled_formula(text):
+    """预编译计算页表达式；统计页可能要跑几万块，不能每次重新 compile。"""
+    return compile(text, "<calc-formula>", "eval")
+
+
+def _eval_formula(expr, x=None, axis=None, data=None, t=None, fs=None,
+                  fit_win=None):
+    """在「计算页同款环境」里求值一条表达式（受限的 eval 白名单）。
+
+    环境：通道轴变量（data 里的各轴）+ t / idx / fs + 滤波函数（notch 等）
+    + 对消函数（cancel / denoise / autocancel）。
+
+    单轴公式（表达式里只引用了一个通道，例如 notch(az, 125, 20)）会把
+    该轴绑定成传入的 x —— 这样统计页把同一公式套到每个通道时，各算各的；
+    多轴公式（az - ax）直接用 data 里的真值，不覆盖。
+    """
+    from analyzer.dsp.expr import _SAFE_FUNCS
+
+    g = {"__builtins__": {}}
+    g.update(_SAFE_FUNCS)
+    if data:
+        for k, v in data.items():
+            if k in _FORMULA_CHANS:
+                g[k] = np.asarray(v, dtype=float)
+    toks = set(re.findall(r"[A-Za-z_]\w*", expr or "")) & _FORMULA_CHANS
+    if x is not None and len(toks) <= 1:
+        key = next(iter(toks)) if toks else axis
+        if key:
+            g[key] = np.asarray(x, dtype=float)
+    n = int(np.asarray(x).size) if x is not None else 0
+    g["t"] = t
+    g["idx"] = np.arange(1, n + 1, dtype=float)
+    g["fs"] = fs
+    g.update(_make_filters(fs))
+    g.update(_make_cancels(fs, fit_win=fit_win))
+    with np.errstate(all="ignore"):
+        return eval(_compiled_formula(expr), g, g)      # noqa: S307
 
 
 
@@ -326,4 +390,138 @@ def ratio_metrics(x, head=None, win=None, tail=None):
     if noise > 0:
         out["ratio"] = peak / noise
         out["ok"] = True
+    return out
+
+
+
+def formula_metrics(x, t=None, fs=None, expr=None, axis=None, data=None,
+                    tail=None, snr_th=None, cap=None, filt=None,
+                    chain=None, notches=None, f0=None, q=None,
+                    fit_win=None, cancels=None):
+    """单块指标（统计页当前口径）：按「计算」页的公式算出的数据切 95/5。
+
+    不再内置 ``movmean(square(diff(xf)))`` 那套能量包络。口径只有一条：
+
+        y     = 计算页公式作用在本块数据上的结果
+        噪声  = max(|y| 的前 (100-tail)%)
+        信号  = max(|y| 的后 tail%)          （撞击峰）
+        SNR   = 信号 / 噪声                  （通过判据 SNR >= 阈值）
+
+    expr：计算页公式原文（整行）。给了就按它 eval —— 任意白名单表达式
+          （notch / baseline / movmean / abs / wdenoise …都行）。
+    axis：公式里那个通道变量名（如 ``az``）。单轴公式按统计页每个通道
+          各代一遍（``notch(ay, …)`` 在 ax 列上算的就是 notch(ax, …)）；
+          多轴公式（``az - ax``）用 data 里的真值，不去改。
+    data：本块所有通道的数据（跨轴公式用）。
+    fit_win：(start, end) —— 对消类函数（cancel / autocancel）的拟合段，
+             （计算页「起始点 / 截断点」）。None = 默认前 75%。
+    不给 expr 时退回 chain / notches：只做链上的处理（陷波 / 对消 / 均值
+    基线），同样不做差分平方 —— 对应「计算页还没设公式」时的默认 notch。
+
+    返回 dict 的字段与 block_metrics 相同（n / fs / dur_ms / noise / peak /
+    snr / peak_pos / filt / env / t_ms / peak_i / ok）；env 是画图用的
+    ``|y|``（非负），t_ms 是与它对应的时间轴（ms，从窗口起点算）。
+    """
+    arr = np.asarray(x, dtype=float)
+    n = int(arr.size)
+    out = dict(n=n, fs=float("nan"), dur_ms=float("nan"),
+               noise=float("nan"), peak=float("nan"), snr=float("nan"),
+               peak_pos=float("nan"), filt=False,
+               env=np.zeros(0, dtype=np.float32),
+               t_ms=np.zeros(0, dtype=np.float32),
+               peak_i=0, ok=False)
+    if n < 4:
+        return out
+    finite = np.isfinite(arr)
+    if not finite.any():
+        return out
+    if not finite.all():                 # 个别 NaN（缺通道补的）用中位数填上
+        arr = np.where(finite, arr, float(np.nanmedian(arr)))
+
+    if fs is None or not np.isfinite(fs) or fs <= 0:
+        fs = _estimate_fs(t) if t is not None else None
+    out["fs"] = float(fs) if fs else float("nan")
+
+    tail = METRIC_DEFAULTS["tail"] if tail is None else float(tail)
+    tail = min(max(tail, 0.5), 50.0)
+
+    t0 = None
+    if t is not None:
+        cand = np.asarray(t, dtype=float)
+        if cand.size == n and np.isfinite(cand).any():
+            t0 = cand - cand[0]
+            out["dur_ms"] = float(t0[-1] * 1000.0)
+    if t0 is None and fs:
+        out["dur_ms"] = float((n - 1) / float(fs) * 1000.0)
+
+    # ---- 1. 算出「计算页公式的结果」 y ----
+    ok = True
+    if expr:
+        try:
+            val = _eval_formula(expr, x=arr, axis=axis, data=data,
+                                t=t, fs=fs, fit_win=fit_win)
+            y = np.atleast_1d(np.asarray(val, dtype=float)).ravel()
+        except Exception:                # noqa: BLE001 - 公式算不出来 / 变量不存在
+            return out
+    else:
+        if filt is None:
+            filt = _make_filters(fs)
+        ops = _ops_from_args(f0, q, notches, chain, cancels)
+        y, ok = _apply_ops(arr, fs, ops, filt=filt, fit_idx=None)
+        y = np.asarray(y, dtype=float).ravel()
+    if y.size < 4:
+        return out
+    out["filt"] = bool(ok)
+
+    # ---- 2. 前 (100-tail)% 取最大当噪声，后 tail% 取最大当信号 ----
+    # 绝对值 = 幅值：公式结果有正有负（比如直接陷波后的波形），不取绝对值
+    # 直接 max 会偏向正半波。
+    a = np.abs(y)
+    m = int(a.size)
+    k = int(round((1.0 - tail / 100.0) * m))
+    k = max(1, min(k, m - 1))
+    head = a[:k]
+    head_fin = head[np.isfinite(head)]
+    noise = float(np.max(head_fin)) if head_fin.size else float("nan")
+    tail_seg = a[k:]
+    tail_fin = np.isfinite(tail_seg)
+    if tail_fin.any():
+        j = int(np.argmax(np.where(tail_fin, tail_seg, -np.inf)))
+        peak = float(tail_seg[j])
+    else:
+        j = 0
+        peak = float("nan")
+    out["noise"] = noise
+    out["peak"] = peak
+    if not (np.isfinite(noise) and np.isfinite(peak)):
+        out["snr"] = float("nan")
+    elif noise > 0:
+        out["snr"] = peak / noise
+    else:
+        out["snr"] = float("inf") if peak > 0 else float("nan")
+    peak_i = int(k + j)
+    out["peak_pos"] = 100.0 * peak_i / max(m - 1, 1)
+
+    # ---- 3. 画对齐叠加用的时间轴与幅值曲线 ----
+    if t0 is not None and t0.size == m:
+        tt = t0
+    elif fs:
+        tt = np.arange(m, dtype=float) / float(fs)
+    else:
+        tt = np.arange(m, dtype=float)
+
+    cap = METRIC_DEFAULTS["cap"] if cap is None else int(cap)
+    e = a.astype(np.float32)
+    tm = np.asarray(tt * 1000.0, dtype=np.float32)
+    if e.size > cap > 4:
+        idx = np.linspace(0, e.size - 1, cap).astype(int)
+        e = e[idx]
+        tm = tm[idx]
+        peak_i = int(np.argmin(np.abs(idx - peak_i)))
+    out["env"] = e
+    out["t_ms"] = tm
+    out["peak_i"] = int(min(max(peak_i, 0), max(e.size - 1, 0)))
+
+    snr_th = METRIC_DEFAULTS["snr"] if snr_th is None else float(snr_th)
+    out["ok"] = bool(out["snr"] >= snr_th)
     return out
