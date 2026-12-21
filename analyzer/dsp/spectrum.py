@@ -7,7 +7,7 @@
 import numpy as np
 
 
-__all__ = ["_SPEC_WINDOWS", "FS_MODE_TOL", "_flat_top", "_get_window", "_detrend", "_fs_interval_mode", "_estimate_fs", "_amplitude_spectrum", "_welch_psd", "_stft", "_find_peaks", "_peak_share"]
+__all__ = ["_SPEC_WINDOWS", "FS_MODE_TOL", "_flat_top", "_get_window", "_detrend", "_fs_interval_mode", "_estimate_fs", "_amplitude_spectrum", "_welch_psd", "_stft", "_find_peaks", "_peak_share", "_segment_bands"]
 
 
 def _flat_top(n):
@@ -229,3 +229,93 @@ def _peak_share(f, pw, j, df):
     m = np.abs(f - f0) <= hw
     tot = float(pw.sum()) or 1.0
     return float(pw[m].sum()) / tot * 100.0
+
+
+def _segment_bands(x, fs, n_full, win_name, detrend_mode, rel=0.1,
+                   max_bands=5):
+    """选中时段单独做谱，找出有明显能量的频段（供整段频谱上标注用）。
+
+    频谱**主体**仍是整段数据算的（N、df 不变）；这里只用选中段的点算出
+    「这段时间里有哪些频率成分」，补零到整段长度让频率网格与整段谱对齐。
+    补零只把谱线画密，真正的分辨率仍由选中点数 m 决定。
+
+    做法：去趋势 + 加窗 → 补零 rfft → 取幅值 >= rel×最大值的频点 →
+    相邻（间隔不超过选中段自己的一个频点）的合并成一段 → 按能量占比
+    取前 max_bands 段，按频率从低到高返回。
+
+    返回 [{lo, hi, f, amp, share}, ...]；lo/hi 是频段边界（Hz），
+    f/amp 是段内峰值，share 是该段占选中段交流能量的百分比。
+    """
+    x = np.asarray(x, dtype=float)
+    x = x[np.isfinite(x)]
+    m = int(x.size)
+    try:
+        n_full = int(n_full)
+    except (TypeError, ValueError):
+        n_full = m
+    if m < 8 or fs <= 0 or n_full <= 0:
+        return []
+    n_fft = max(n_full, m)
+    w = _get_window(win_name, m)
+    ws = float(w.sum())
+    if ws <= 0:
+        return []
+    # 去趋势用「窗加权」版本：先在加窗后的意义下减掉均值/直线再乘窗。
+    # 若照搬按点数平均去均值，短段（非整数个周期）减掉的常数经汉宁窗
+    # 会在 0 Hz 附近鼓出一个假频带（实测 120 点 125 Hz 纯正弦会多出
+    # 5~15 Hz「频带」），窗加权去均值保证加窗序列的直流严格为 0。
+    i = np.arange(m, dtype=float)
+    if detrend_mode == "mean":
+        c = float(np.sum(x * w)) / ws
+        xs = (x - c) * w
+    elif detrend_mode == "linear" and m >= 3:
+        swi = float(np.sum(w * i))
+        swii = float(np.sum(w * i * i))
+        swx = float(np.sum(w * x))
+        swix = float(np.sum(w * i * x))
+        det = ws * swii - swi * swi
+        if abs(det) > 1e-12:
+            a = (ws * swix - swi * swx) / det
+            b = (swx - a * swi) / ws
+            xs = (x - (a * i + b)) * w
+        else:
+            xs = (x - float(np.sum(x * w)) / ws) * w
+    else:
+        xs = x * w
+    spec = np.fft.rfft(xs, n=n_fft)
+    amp = 2.0 * np.abs(spec) / ws
+    f = np.fft.rfftfreq(n_fft, d=1.0 / fs)
+    k0 = 1                                  # 跳过直流，只看交流频段
+    if amp.size <= k0:
+        return []
+    top = float(amp[k0:].max())
+    if not np.isfinite(top) or top <= 0:
+        return []
+    on = np.where(amp[k0:] >= rel * top)[0] + k0
+    if on.size == 0:
+        return []
+
+    gap = max(1, int(round(n_fft / float(m))))   # 1 个选中段频点的宽度
+    runs = []
+    s = p = int(on[0])
+    for k in on[1:]:
+        k = int(k)
+        if k - p <= gap:
+            p = k
+        else:
+            runs.append((s, p))
+            s = p = k
+    runs.append((s, p))
+
+    pw = amp ** 2
+    tot = float(pw[k0:].sum()) or 1.0
+    out = []
+    for s, p in runs:
+        j = s + int(np.argmax(amp[s:p + 1]))
+        out.append(dict(lo=float(f[s]), hi=float(f[p]),
+                        f=float(f[j]), amp=float(amp[j]),
+                        share=float(pw[s:p + 1].sum()) / tot * 100.0))
+    out.sort(key=lambda b: b["share"], reverse=True)
+    out = out[:max(1, int(max_bands))]
+    out.sort(key=lambda b: b["lo"])
+    return out

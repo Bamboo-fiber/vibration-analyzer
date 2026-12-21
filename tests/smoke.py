@@ -243,6 +243,26 @@ def main():
                                               a0, a1)
 
     check("先去基线再陷波", _base_then_notch)
+
+    def _seg_bands():
+        """选中段频段：只用选中点做谱、补零对齐整段网格，找 125/250 Hz 两段。"""
+        from analyzer.dsp.spectrum import _segment_bands
+        fs, n_full, m = 3332.0, 650, 120
+        tt = np.arange(n_full) / fs
+        sig = (5.0 + 2.0 * np.sin(2 * np.pi * 125 * tt)
+               + 1.0 * np.sin(2 * np.pi * 250 * tt + 0.6))
+        bs = _segment_bands(sig[100:100 + m], fs, n_full, "汉宁", "mean")
+        assert len(bs) == 2, bs
+        assert abs(bs[0]["f"] - 125) < 6 and abs(bs[1]["f"] - 250) < 6, bs
+        assert bs[0]["share"] > 70 and bs[1]["share"] > 15, bs
+        # 只有 125 Hz：不能再冒出 0 Hz 附近的假频带（窗加权去均值）
+        one = _segment_bands(2.0 * np.sin(2 * np.pi * 125 * tt)[100:100 + m],
+                             fs, n_full, "汉宁", "mean")
+        assert len(one) == 1, one
+        return "%.0f Hz %.0f%%, %.0f Hz %.0f%%" % (
+            bs[0]["f"], bs[0]["share"], bs[1]["f"], bs[1]["share"])
+
+    check("选中段频段识别", _seg_bands)
     cb = check("filter_chain 嵌套基线", filter_chain,
                "notch(baseline(az, 32), 125, 20.8333)")
     check("先 base 后 notch", lambda: cb[0] == "az"
@@ -402,6 +422,43 @@ def main():
         return txt2[:48]
 
     check("基线后应用滤波", _filt_after_baseline)
+
+    def _spec_bands():
+        """频谱页：框选不改 N/df，只多出色带标出选中段频段。"""
+        by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}
+        nb.select(by_name["频谱"])
+        root.update()
+        sp = getattr(win, "spec_panel", None)
+        assert sp is not None, "频谱页没建起来"
+        for k, _lab, v in sp._chans:
+            v.set(k == "az")
+        win.sel_time = None
+        sp.sel_only_var.set(False)
+        sp.plot()
+        root.update()
+        n0, df0 = sp._res.get("_n"), sp._res.get("_df")
+        assert n0 == 200, n0
+        imu = win.log.load_block(win.cur_idx)[1]
+        win.sel_time = (float(imu[50, 1]), float(imu[99, 1]))
+        sp.sel_only_var.set(True)
+        sp.plot()
+        root.update()
+        assert sp._res.get("_n") == n0 and sp._res.get("_df") == df0, (
+            sp._res.get("_n"), sp._res.get("_df"))
+        assert list(sp._sel_segs.values())[0][0].size == 50, sp._sel_segs
+        assert list(sp._sel_segs.values())[0][1] == n0
+        bands_n = sum(len(v) for v in sp._sel_bands.values())
+        spans = len(sp.fig.axes[0].patches)
+        assert bands_n >= 1 and spans == bands_n, (bands_n, spans)
+        assert "选中段频段" in sp.info_text.get("1.0", "end")
+        win.sel_time = None
+        sp.sel_only_var.set(False)
+        sp.plot()
+        root.update()
+        assert not sp._sel_bands and sp._res.get("_n") == n0
+        return "%d 点/df %.2f 不变，标出 %d 段" % (n0, df0, bands_n)
+
+    check("频谱选中段频段", _spec_bands)
 
     print("[5] 汇总")
     figs = [o for o in gc.get_objects()

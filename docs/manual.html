@@ -227,7 +227,7 @@
 <tr><td>Statistics</td><td>Grouped statistics</td></tr>
 <tr><td>Calc</td><td>Custom expression evaluation</td></tr>
 <tr><td>Knee</td><td>Strain gauge: baseline removal → square → T/H/L → normalise → rotate → find the valley</td></tr>
-<tr><td>Spectrum</td><td>Spectral analysis, optionally restricted to a selected time span</td></tr>
+<tr><td>Spectrum</td><td>Spectral analysis of the whole span; a selected time span is highlighted as frequency bands on that spectrum</td></tr>
 <tr><td>Timeline</td><td>Time-based log lookup: heat map plus per-trigger detail</td></tr>
 <tr><td>Mesh</td><td>The 25 points of every bed-levelling run (measured plus fitted surface)</td></tr>
 <tr><td>Filter</td><td>Drops weakly triggered blocks by the final rising slope of az</td></tr>
@@ -242,7 +242,7 @@
   <li><b>Mouse wheel</b>: wheel up = previous record, wheel down = next record, continuing across points</li>
   <li><kbd>Ctrl</kbd> + wheel: jump 10 records at a time, handy in long files</li>
   <li><kbd>←</kbd> / <kbd>→</kbd>: same as previous / next record</li>
-  <li><b>Left-drag horizontally</b> on any plot: select a time span for the Spectrum tab (a plain click without dragging clears it)</li>
+  <li><b>Left-drag horizontally</b> on any plot: select a time span; the Spectrum tab keeps using the full span and marks which frequency bands carry energy inside that selection (a plain click without dragging clears it)</li>
 </ul>
 
 <h2 id="s3"><span class="num">3</span>Waveform tab (file playback)</h2>
@@ -255,7 +255,7 @@
 <tr><td><b>View</b></td><td>Which channels to draw: <code>all six axes</code> (axes plus strain gauge) / <code>strain gauge</code> / a single channel such as <code>accel ax</code> … <code>gyro gz</code></td></tr>
 <tr><td><b>Reverse time</b></td><td>Mirrors the plot left to right. <b>Display only, the data is untouched.</b> Data is already in time order, so normally leave it off</td></tr>
 <tr><td><b>Live capture</b></td><td>Switches to live mode (section 4). Click again, or use "exit live" inside the tab, to come back</td></tr>
-<tr><td><b>Clear selection</b></td><td>Drops the selected time span</td></tr>
+<tr><td><b>Clear selection</b></td><td>Drops the selected time span and its frequency-band marks</td></tr>
 </tbody>
 </table>
 </div>

@@ -31,6 +31,25 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.5 — 2026-12-21 · highlight the frequency bands of a selected time span
+
+`APP_VERSION` 2.6.4 → **2.6.5**. No firmware change.
+
+- **The Spectrum tab no longer slices the signal to the selected span.** The spectrum is
+  always computed from the full data (whole block, or whole point), so `N` and `df` stay
+  unchanged when a time span is dragged on the Waveform tab. The checkbox is now
+  「标出选中段频段」instead of「只分析选中时段」.
+- **Selected-span bands are marked on the full-block spectrum.** The points inside the
+  selection are windowed, zero-padded to the block length (same frequency grid) and
+  analysed separately; frequency bands above 10 % of the segment's strongest peak are
+  drawn as translucent coloured spans over the spectrum and listed in the info panel with
+  their peak amplitude and energy share. Window-weighted detrend keeps a short non-integer
+  cycle segment from creating a fake low-frequency band near 0 Hz. STFT draws the bands as
+  horizontal outlines; all spectrum methods keep the full-block calculation.
+- The Calc tab still has its own 「只算波形页选中的时段」switch and is unchanged.
+- Smoke tests: `_segment_bands` numerically on a 650-point/120-point selection, plus the
+  Spectrum tab keeping `N`/`df` fixed with a 50-point selection and drawing the band spans.
+
 ### 2.6.4 — 2026-12-21 · baseline then notch on the Calculate tab
 
 `APP_VERSION` 2.6.3 → **2.6.4**. No firmware change.

@@ -77,7 +77,7 @@ class ShellMixin:
         self._lim_last_key = "全部"     # 上一格是谁：切下拉时要把值存回去
         self._lim_job = None           # 打字防抖
         self._lim_hint = None          # 行尾那句提示（填错时改成红字说明）
-        self.sel_time = None           # 选中时段 (t_lo, t_hi)，频谱页按它切片
+        self.sel_time = None           # 选中时段 (t_lo, t_hi)，频谱页据此标出该段频段
         self.sel_idx = None            # 同一时段的点号区间 (i0, i1)（1 起，正序）
         self._sel_src_n = 0            # 做选择时那条序列有多少点（兜底比对用）
         self._sel_state = None         # 拖动中：(时间列, 点数, 起点时刻, 起点 idx)
@@ -625,7 +625,7 @@ class ShellMixin:
                 "取消框选的时段。\n"
                 "框选方法：在下面任意一条波形上按住鼠标左键横向拖动，\n"
                 "松开即选中这一段；只点一下（不拖）也能取消。\n"
-                "选好后去「频谱」页，勾上「只分析选中时段」即可。")
+                "选好后去「频谱」页，会用色带标出这一段的频段（频谱仍按整段算）。")
         self._sel_lbl = tk.Label(bar, textvariable=self.sel_var, background=BAR_BG,
                                  foreground="#8a5a00", anchor="e",
                                  font=(UI_FONT, 9))

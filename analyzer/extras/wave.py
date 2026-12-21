@@ -513,7 +513,7 @@ class WavePageMixin:
         try:
             if self.sel_time is None:
                 self.sel_var.set("未截取：在波形上按住左键拖一段，"
-                                 "频谱就只算这一段")
+                                 "频谱会标出这一段的频段")
             else:
                 d = (self.sel_time[1] - self.sel_time[0]) * 1000.0
                 self.sel_var.set(f"已选 {self.sel_time[0]:.3f} ~ "
@@ -523,11 +523,11 @@ class WavePageMixin:
 
 
     def _sel_notify_spec(self):
-        """选区变化后同步频谱页 / 计算页的「只分析选中时段」。
+        """选区变化后同步频谱页 / 计算页的选区开关。
 
-        两个页面都勾着这一项时，框选完就立刻重算；没在当前页的只改勾选状态，
-        等切过去时自己会重画（频谱页的 plot 在切页时触发，计算页靠
-        「自动刷新」）。
+        频谱页：只标出选中段频段，频谱主体仍按整段算，所以勾选状态只是
+        「有没有选区就标不标」，在当前页时立即重画。
+        计算页：仍按其「只算波形页选中的时段」开关决定是否重画。
         """
         sp = self.spec_panel
         if sp is not None:

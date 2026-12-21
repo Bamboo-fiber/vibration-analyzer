@@ -14,7 +14,8 @@ from analyzer.ui import mpl as _mpl
 
 from analyzer.config import BAR_BG, IMU_CHANNELS, IMU_COL0, IMU_TITLES, UI_FONT
 from analyzer.dsp.spectrum import (
-    _amplitude_spectrum, _estimate_fs, _find_peaks, _peak_share, _stft, _welch_psd,
+    _amplitude_spectrum, _estimate_fs, _find_peaks, _peak_share,
+    _segment_bands, _stft, _welch_psd,
 )
 from analyzer.ui.kit import ToolTip, sync_canvas_size
 
@@ -59,10 +60,12 @@ class SpectrumPanel(tk.Frame):
         self._res = {}              # 最近一次结果，导出用
         self._method = "amp"
         self._sel_note = ""         # 选中时段的说明（信息栏里显示）
+        self._sel_segs = {}         # 通道名 -> 选中段的点（只用于标频段，不替换整段）
+        self._sel_bands = {}        # 通道名 -> _segment_bands 的结果
         self._fs_auto = 0.0         # 上次自动估出来的 fs（用来判断是否被手改）
         self._t_src = None          # 时间列来源：imu / strain，换了要重估 fs
         self._fs_src = None         # 上一次算 fs 用的来源
-        # 建面板时主窗口已经有框选了，就默认勾上
+        # 建面板时主窗口已经有框选了，就默认打开「标出选中段频段」
         self.sel_only_var = tk.BooleanVar(
             value=bool(getattr(viewer, "sel_time", None)))
 
@@ -198,17 +201,16 @@ class SpectrumPanel(tk.Frame):
         ttk.Separator(row3, orient="vertical").pack(
             side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
-        cb_sel = ttk.Checkbutton(row3, text="只分析选中时段",
+        cb_sel = ttk.Checkbutton(row3, text="标出选中段频段",
                                  variable=self.sel_only_var,
                                  command=self.plot)
         cb_sel.pack(side=tk.LEFT, padx=(0, 10))
         ToolTip(cb_sel,
-                "只对「波形」页上用左键拖出来的那一段时间做变换。\n"
-                "去波形页按住左键横向拖动即可框选（松开生效，只点一下取消）。\n"
-                "样本变短 → 频率分辨率变粗（df = fs / N），但排除了段外干扰，\n"
-                "适合细看某一次撞击/某一段平稳期的频率成分。\n"
-                "数据范围选「本测点全部」时，会在每个采样块里各取一次\n"
-                "同样的时段再接到一起算。\n"
+                "频谱仍按整段数据算（N、df 都不变）。\n"
+                "勾上后，把波形页框选那段时间的点单独做一份谱（补零对齐到同一\n"
+                "频率网格），在图上用半透明色带标出其中有明显能量的频段，\n"
+                "右侧信息栏列出每段的频率范围和能量占比。\n"
+                "去波形页按住左键横向拖动即可框选（松开生效，只点一下取消）；\n"
                 "没框选时这一项不起作用。")
 
         self.logx_var = tk.BooleanVar(value=False)
@@ -346,10 +348,14 @@ class SpectrumPanel(tk.Frame):
     def _collect(self):
         """返回 (信号字典 名称->数组, 时间列, 数据范围)。
 
-        勾了「只分析选中时段」时，按波形页框选的那段时间把各路信号切开
-        （用各自的**时间列**判断，应变片和 IMU 点数不同也能切到同一段）。
+        频谱主体**始终按整段数据算**（当前块 = 这块的全部点；本测点全部 =
+        整测点），框选不改变 N 和 df。框选的时段另存在 self._sel_segs 里，
+        只用来标出「选中段有能量的频段」（用各自的时间列切，应变片和 IMU
+        点数不同也能对上同一段）。
         """
         v = self.viewer
+        self._sel_segs = {}
+        self._sel_note = ""
         if v.log is None:
             return {}, None, ""
         scope = self.scope_var.get()
@@ -362,20 +368,12 @@ class SpectrumPanel(tk.Frame):
             return {}, None, scope
 
         sel = None
-        self._sel_note = ""
         if self.sel_only_var.get():
             cand = getattr(v, "sel_time", None)
             if cand is None:
                 self._sel_note = "还没框选时段：去「波形」页按住左键拖一段"
             else:
                 sel = cand
-
-        def mask(tt):
-            """按 sel 生成布尔掩码；没选/太短/长度对不上就返回 None。"""
-            if sel is None or tt is None or len(tt) < 8:
-                return None
-            m = (tt >= sel[0] - 1e-9) & (tt <= sel[1] + 1e-9)
-            return m if m.sum() >= 8 else None
 
         # 采样率按**实际画出去的那一路**的时间列估：只看应变片时用应变片的
         # （probe 格式里应变片和 IMU 采样率不一样，混用会算错 df）
@@ -386,9 +384,6 @@ class SpectrumPanel(tk.Frame):
             t = np.asarray(imu[:, 1], dtype=float)
         elif len(strain):
             t = np.asarray(strain[:, 1], dtype=float)
-        m_t = mask(t)
-        if m_t is not None:
-            t = t[m_t]
         self._t_src = ("strain" if (not want_imu and len(strain)) else
                        ("imu" if len(imu) else None))
 
@@ -408,21 +403,25 @@ class SpectrumPanel(tk.Frame):
                 arr = np.asarray(
                     imu[:, IMU_COL0 + IMU_CHANNELS.index(key)], dtype=float)
                 tt = np.asarray(imu[:, 1], dtype=float)
-            m = mask(tt)
-            if m is not None:
-                if not n_after:            # 按实际画出去的那一路报点数
-                    n_before, n_after = len(arr), int(m.sum())
-                arr = arr[m]
             if arr.size and np.isfinite(arr).any():
                 sigs[label] = arr
+                if sel is not None and len(tt) == len(arr) and len(tt) >= 8:
+                    mseg = (tt >= sel[0] - 1e-9) & (tt <= sel[1] + 1e-9)
+                    if mseg.sum() >= 8:
+                        self._sel_segs[label] = (arr[mseg], len(arr))
+                        if not n_after:
+                            n_before, n_after = len(arr), int(mseg.sum())
+                    elif not n_after:
+                        n_before, n_after = len(arr), int(mseg.sum())
 
-        if sel is not None and n_after:
+        if sel is not None and n_after and self._sel_segs:
             extra = ("（每个采样块各取一次同样的时段）"
                      if scope == "本测点全部" and n_before > n_after else "")
-            self._sel_note = (f"选中时段 {sel[0]:.4f}~{sel[1]:.4f} s，"
-                              f"取 {n_after} 点（原 {n_before} 点）{extra}")
-        elif sel is not None and not n_after and t is not None:
-            self._sel_note = ("选中的时段太短（不足 8 点），这次按全段算。"
+            self._sel_note = (f"选中段 {sel[0]:.4f}~{sel[1]:.4f} s，"
+                              f"取 {n_after} / {n_before} 点；"
+                              f"频谱仍按整块 {n_before} 点算{extra}")
+        elif sel is not None:
+            self._sel_note = ("选中的时段太短（不足 8 点）或不在当前数据内："
                               "去「波形」页重新拖长一点")
         return sigs, t, scope
 
@@ -511,6 +510,11 @@ class SpectrumPanel(tk.Frame):
         seg = self._seg_len(sigs)
         logx = self.logx_var.get() and method != "spec"
         mark = self.mark_var.get()
+        self._sel_bands = {}
+        for label, (xseg, nfull) in (getattr(self, "_sel_segs", {}) or {}).items():
+            bands = _segment_bands(xseg, fs, nfull, win, detrend, rel=0.1)
+            if bands:
+                self._sel_bands[label] = bands
 
         self._res = {}
         # 上一张图是对数频率轴时，matplotlib 清理坐标轴会因为默认的 0~1
@@ -544,7 +548,7 @@ class SpectrumPanel(tk.Frame):
 
         df = self._res.get("_df", 0.0)
         n = self._res.get("_n", 0)
-        sel_tag = "    选中时段" if self._sel_note.startswith("选中时段") else ""
+        sel_tag = "    选中段频段" if getattr(self, "_sel_bands", None) else ""
         self.status_var.set(
             f"{len(sigs)} 通道    fs={fs:.2f} Hz    N={n}    "
             f"df={df:.3f} Hz    {win}窗    "
@@ -578,6 +582,14 @@ class SpectrumPanel(tk.Frame):
             fx, yx = (f[1:], y[1:]) if logx else (f, y)
             ax.plot(fx, yx, color=color, linewidth=1.1, label=label)
             peak_info.append((label, f, y, amp, color))
+
+        # 选中段有能量的频段：半透明色带标在主图上（用该通道自己的颜色）
+        bands_map = getattr(self, "_sel_bands", {}) or {}
+        for i, label in enumerate(sigs):
+            color = palette[i % len(palette)]
+            for b in bands_map.get(label, []):
+                ax.axvspan(b["lo"], b["hi"], color=color, alpha=0.11,
+                           linewidth=0, zorder=0)
 
         # 通道长度可能不一样（应变片 64 点 vs IMU 近千点），
         # 面板级的"分辨率 / 点数"以第一个通道为准，各自的实际 df 存在
@@ -741,6 +753,9 @@ class SpectrumPanel(tk.Frame):
         ax.set_xlabel("时间 (s)", fontsize=9)
         ax.set_ylabel("频率 (Hz)", fontsize=9)
         ax.set_title(f"时频图 — {label}", fontsize=10, fontweight="bold")
+        for b in (getattr(self, "_sel_bands", {}) or {}).get(label, []):
+            ax.axhspan(b["lo"], b["hi"], facecolor="none",
+                       edgecolor="#7fe3ff", linewidth=1.0, linestyle="--")
         self._res[label] = dict(f=f, kind="spec", t=tt, s=s)
         self._res["_df"] = float(f[1] - f[0]) if f.size > 1 else 0.0
         self._res["_n"] = int(len(sigs[label]))
@@ -766,7 +781,23 @@ class SpectrumPanel(tk.Frame):
         ]
         note = getattr(self, "_sel_note", "")
         if note:
-            lines.append(f"{note}")
+            lines.extend(note.split("；"))
+            lines.append("")
+        bands_map = getattr(self, "_sel_bands", {}) or {}
+        if self._sel_segs:
+            lines.append("── 选中段频段 (≥主峰10%) ──")
+            if bands_map:
+                for label in sigs:
+                    bs = bands_map.get(label, [])
+                    if not bs:
+                        continue
+                    lines.append(f"{label}:")
+                    for b in bs:
+                        lines.append(
+                            f" {b['lo']:6.1f}~{b['hi']:6.1f} Hz "
+                            f"{b['amp']:5.2f} {b['share']:3.0f}%")
+            else:
+                lines.append("未检出明显频段（都低于主峰 10%）")
             lines.append("")
         for label, x in sigs.items():
             r = self._res.get(label)
