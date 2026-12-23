@@ -348,6 +348,10 @@ def main():
         c, ops = filter_chain(e1)
         assert c == "az" and [o[0] for o in ops] == \
             ["notch", "notch", "notch", "base"], ops
+        # 陷波带宽固定 8 Hz（±4 Hz）→ 每个频点的 Q = f / 8，不是统一的 5
+        for kind, fq, par in ops:
+            if kind == "notch":
+                assert abs(par - fq / 8.0) < 1e-4, (fq, par)
         return "测点1 %s / 测点2 %s" % (
             ["%.1f" % v for v in res[1]["freqs"]],
             ["%.1f" % v for v in res[2]["freqs"]])

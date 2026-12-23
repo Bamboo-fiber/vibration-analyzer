@@ -35,7 +35,7 @@ from analyzer.ui.labels import QUICK_OPS, VAR_DESC
 __all__ = ["CalcPanel", "_scan_auto_notch"]
 
 AUTO_NOTCH_K = 3            # 每个坐标点扫几个频点
-AUTO_NOTCH_Q = 5.0          # 当前表达式没写 Q 时的默认
+AUTO_NOTCH_BW = 8.0         # 每个频点的陷波总带宽（Hz，±4 Hz）→ Q = f / bw
 AUTO_NOTCH_WIN = 32         # 当前表达式没写 baseline 窗时的默认
 AUTO_NOTCH_MAX_BLOCKS = 48  # 每个测点最多平均多少块（均匀抽样）
 
@@ -223,9 +223,10 @@ class CalcPanel(tk.Frame):
         ToolTip(b_auto,
                 "按坐标（测点）扫频：同一测点的多块数据平均幅值谱里取最强的\n"
                 "3 个峰，给每个测点各生成一份陷波公式：\n"
-                "    diff(square(baseline(notch(notch(notch(az, f1, Q), f2, Q),\n"
-                "        f3, Q), 窗口)))\n"
-                "Q 与基线窗沿用当前表达式里的写法（没写就 5 / 32）。\n"
+                "    diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2),\n"
+                "        f3, Q3), 窗口)))\n"
+                "每个频点的陷波总带宽固定 8 Hz（±4 Hz），Q 按 Q = f / 8 逐点算。\n"
+                "基线窗沿用当前表达式里的写法（没写就 32）。\n"
                 "扫描通道优先取表达式里引用的轴，否则跟主峰栏当前通道。\n"
                 "表达式框显示当前测点的公式；统计页按每个测点自己的公式算 SNR。\n"
                 "手动改表达式框任意字符（或换文件）就退出自适应。")
@@ -1881,8 +1882,8 @@ class CalcPanel(tk.Frame):
     # ---------------- 自动频点陷波（按坐标自适应） ----------------
 
     def _auto_notch_params(self):
-        """Q / 基线窗沿用当前表达式里的写法，没写就用 5 / 32。"""
-        q, win = AUTO_NOTCH_Q, AUTO_NOTCH_WIN
+        """陷波带宽固定 8 Hz（±4 Hz）；基线窗沿用当前表达式里的写法，没写就 32。"""
+        bw, win = AUTO_NOTCH_BW, AUTO_NOTCH_WIN
         try:
             text = self.expr_text.get("1.0", "end-1c")
         except tk.TclError:
@@ -1896,18 +1897,12 @@ class CalcPanel(tk.Frame):
                 ops = None
             if not ops:
                 continue
-            nq = [float(par) for kind, _v, par in ops
-                  if kind == "notch" and par is not None]
             nb = [int(round(float(v))) for kind, v, _p in ops
                   if kind == "base" and v]
-            if nq:
-                q = nq[0]
             if nb:
                 win = nb[0]
             break
-        if not (np.isfinite(q) and q > 0):
-            q = AUTO_NOTCH_Q
-        return float(q), max(2, int(win))
+        return float(bw), max(2, int(win))
 
     def get_auto_notch(self):
         """当前生效的「自动频点陷波」状态（统计页同步口径用）。"""
@@ -1970,7 +1965,7 @@ class CalcPanel(tk.Frame):
             ch = cands[0] if cands else sorted(used)[0]
         if not ch:
             ch = self._peak_channel(env) or "az"
-        q, win = self._auto_notch_params()
+        bw, win = self._auto_notch_params()
         try:
             self.configure(cursor="watch")
             self.update_idletasks()
@@ -1991,7 +1986,7 @@ class CalcPanel(tk.Frame):
         if not res:
             self.status_var.set("没扫到可用的测点数据，自动频点陷波未生效")
             return
-        exprs = {pt: _auto_notch_expr(ch, d["freqs"], q=q, win=win)
+        exprs = {pt: _auto_notch_expr(ch, d["freqs"], bw=bw, win=win)
                  for pt, d in res.items()}
         try:
             blk = self.viewer.current_block_meta() or {}
@@ -2000,7 +1995,7 @@ class CalcPanel(tk.Frame):
         pt = blk.get("point")
         cur = exprs.get(pt) or next(iter(exprs.values()))
         self._auto_notch = {
-            "ch": ch, "q": q, "win": win, "k": AUTO_NOTCH_K,
+            "ch": ch, "bw": bw, "win": win, "k": AUTO_NOTCH_K,
             "freqs": {p: list(d["freqs"]) for p, d in res.items()},
             "exprs": exprs,
             "xy": {p: (d.get("x"), d.get("y")) for p, d in res.items()},
@@ -2017,7 +2012,8 @@ class CalcPanel(tk.Frame):
         fqs = (fqs + " Hz") if fqs else "未找到明显峰"
         self.status_var.set(
             f"自动频点陷波：{len(res)} 个测点 × 最多 {AUTO_NOTCH_K} 个频点"
-            f"（{ch}，Q={q:g}，基线 {win} 点）；当前测点 {pt}{where}：{fqs}；"
+            f"（{ch}，固定带宽 {bw:g} Hz / ±{bw / 2:g} Hz，基线 {win} 点）；"
+            f"当前测点 {pt}{where}：{fqs}；"
             "统计页已按各测点自己的公式同步")
 
     def _peak_channels(self, env=None):

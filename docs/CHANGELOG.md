@@ -31,6 +31,17 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.8 — 2026-12-23 · Auto Notch: fixed 8 Hz notch bandwidth
+
+`APP_VERSION` 2.6.7 → **2.6.8**. No firmware change.
+
+- **「自动频点陷波」 uses a fixed 8 Hz total notch bandwidth (±4 Hz).**
+  `_auto_notch_expr` now derives a per-peak Q = f / 8 instead of reusing one Q for
+  every notch, so 87.18 Hz → Q ≈ 10.90, 61.54 Hz → Q ≈ 7.69, 174.36 Hz → Q ≈ 21.79.
+  The baseline window is still inherited from the current expression (default 32).
+  Status line / tooltip show "固定带宽 8 Hz / ±4 Hz".
+- Smoke test `自动频点陷波扫描` checks every generated notch satisfies Q = f / 8.
+
 ### 2.6.7 — 2026-12-23 · 「自动频点陷波」: per-coordinate notch frequencies for statistics
 
 `APP_VERSION` 2.6.6 → **2.6.7**. No firmware change.

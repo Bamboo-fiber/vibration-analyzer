@@ -250,17 +250,31 @@ def _auto_notch_freqs(f, amp, k=3, df=None):
     return out
 
 
-def _auto_notch_expr(ch, freqs, q=5.0, win=32):
+AUTO_NOTCH_BW = 8.0         # 自动频点陷波的陷波总带宽（Hz，±4 Hz）
+
+
+def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32):
     """按频点表拼「基线 + 多级陷波 + 差分平方」的统计口径：
 
-        diff(square(baseline(notch(notch(notch(az, f1, Q), f2, Q), f3, Q), win)))
+        diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))
 
     和计算页「自动频点陷波」按钮写进表达式框的完全一样；统计页按测点
     各用一份。freqs 可以是空表（该测点没有明显峰 → 只做基线）。
+
+    陷波带宽固定为 ``bw`` Hz（默认 8 Hz，即 ±4 Hz），所以每个频点的
+    Q 不同：``Q = f / bw``（和 notch 里 ``带宽 = f / Q`` 互逆）。
     """
+    try:
+        bw = float(bw)
+    except (TypeError, ValueError):
+        bw = AUTO_NOTCH_BW
+    if not (np.isfinite(bw) and bw > 0):
+        bw = AUTO_NOTCH_BW
     inner = str(ch)
     for fq in (freqs or []):
-        inner = "notch(%s, %.4f, %g)" % (inner, float(fq), float(q))
+        fq = float(fq)
+        q = fq / bw
+        inner = "notch(%s, %.4f, %s)" % (inner, fq, "%.6g" % q)
     return "diff(square(baseline(%s, %d)))" % (inner, int(win))
 
 
