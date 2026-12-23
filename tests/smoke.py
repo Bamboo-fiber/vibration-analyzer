@@ -66,6 +66,8 @@ def make_probe_log(path, blocks=3, n_strain=64, n_imu=200):
         out.append("notch_freq_hz: %.3f, %.3f, %.3f" % (
             40.0 + 10.0 * b, 80.0 + 15.0 * b, 120.0 + 5.0 * b))
         out.append("notch_noise: %d" % (1200 + 300 * b))
+        out.append("notch_k: 4.500")
+        out.append("notch_threshold: %d" % ((1200 + 300 * b) * 4.5))
         out.append("#" * 18)
         out.append("")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -352,7 +354,7 @@ def main():
         e1 = _auto_notch_expr("az", res[1]["freqs"])
         e2 = _auto_notch_expr("az", res[2]["freqs"])
         assert e1 != e2, (e1, e2)
-        assert e1.startswith("diff(square(baseline(notch(") \
+        assert e1.startswith("square(diff(baseline(notch(") \
             and e1.endswith(", 32)))"), e1
         c, ops = filter_chain(e1)
         assert c == "az" and [o[0] for o in ops] == \
@@ -593,6 +595,9 @@ def main():
             cp.expr_text.get("1.0", "end")
         assert win._calc_prm.get("by_block") == exprs, "by_block 没同步"
         assert not (win._calc_prm or {}).get("by_point")
+        # 文件带 notch_k=4.5 → 统计页 SNR 阈值自动切到 4.5
+        assert win._log_notch_k() == 4.5, win._log_notch_k()
+        assert abs(win._stat_threshold() - 4.5) < 1e-9, win._stat_threshold()
         # 切到另一块：表达式框跟着换成那一块的公式，状态还在
         win.cur_idx = 1
         cp.plot()

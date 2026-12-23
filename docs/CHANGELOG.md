@@ -31,6 +31,30 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.11 — 2026-12-23 · Auto Notch formula matches firmware trigger (diff then square); SNR threshold follows `notch_k`
+
+`APP_VERSION` 2.6.10 → **2.6.11**. No firmware change.
+
+- **The auto-generated formula now squares after diff, not before.**
+  `_auto_notch_expr` writes
+  `square(diff(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))`
+  instead of `diff(square(baseline(...)))`. The old order computed the change
+  of squared amplitude, which underestimates weak hits: on
+  `速度12_8g_4.5_15_4000/pres_buf.log` only 491 of 494 strain-valid blocks
+  reached 4.5× `notch_noise` (the on-screen ✘ row 4.3 was one of them), while
+  diff-then-square makes **494/494 valid blocks pass** (min SNR 7.82; also
+  494/494 on `速度14_8g_4.5_15`). This matches the firmware's squared-energy
+  trigger threshold.
+- **Statistics SNR threshold auto-follows the file's `notch_k`.**
+  `ProbeLog` / `PresbufLog` also parse `notch_k` and `notch_threshold` into
+  `block_meta` (`FolderLog` copies them through). When the opened file records
+  `notch_k`, the statistics tab sets its SNR threshold (and slider/entry) to
+  that value (4.5 in these logs) once per file, so `SNR = 撞击峰 / notch_noise
+  >= notch_k` reproduces the firmware threshold instead of the generic 5. The
+  user can still override the threshold manually afterwards.
+- Calculate-tab tooltip and smoke test updated for the new formula order; GUI
+  smoke test asserts the threshold auto-syncs to 4.5.
+
 ### 2.6.10 — 2026-12-23 · Statistics noise uses the file's recorded `notch_noise`
 
 `APP_VERSION` 2.6.9 → **2.6.10**. No firmware change.

@@ -256,10 +256,14 @@ AUTO_NOTCH_BW = 8.0         # 自动频点陷波的陷波总带宽（Hz，±4 Hz
 def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32):
     """按频点表拼「基线 + 多级陷波 + 差分平方」的统计口径：
 
-        diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))
+        square(diff(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))
 
     和计算页「自动频点陷波」按钮写进表达式框的完全一样；统计页按测点
     各用一份。freqs 可以是空表（该测点没有明显峰 → 只做基线）。
+
+    先 diff 再 square（和固件触发口径一致）：固件记的 notch_threshold =
+    notch_k × notch_noise 是按平方能量判的；写成 diff(square(...)) 会变成
+    「平方后作差」，弱撞击块会被算低（约 5% 的块会低于 4.5 倍门槛）。
 
     陷波带宽固定为 ``bw`` Hz（默认 8 Hz，即 ±4 Hz），所以每个频点的
     Q 不同：``Q = f / bw``（和 notch 里 ``带宽 = f / Q`` 互逆）。
@@ -275,7 +279,7 @@ def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32):
         fq = float(fq)
         q = fq / bw
         inner = "notch(%s, %.4f, %s)" % (inner, fq, "%.6g" % q)
-    return "diff(square(baseline(%s, %d)))" % (inner, int(win))
+    return "square(diff(baseline(%s, %d)))" % (inner, int(win))
 
 
 def _segment_bands(x, fs, n_full, win_name, detrend_mode, rel=0.1,

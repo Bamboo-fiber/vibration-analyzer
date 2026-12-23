@@ -19,6 +19,8 @@ __all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTim
 
 _PROBE_NOTCH_RE = re.compile(rb"(?m)^notch_freq_hz:[ \t]*([^\r\n]*)")
 _PROBE_NOISE_RE = re.compile(rb"(?m)^notch_noise:[ \t]*([^\r\n]*)")
+_PROBE_NOTCH_K_RE = re.compile(rb"(?m)^notch_k:[ \t]*([^\r\n]*)")
+_PROBE_NOTCH_TH_RE = re.compile(rb"(?m)^notch_threshold:[ \t]*([^\r\n]*)")
 
 
 def _parse_notch_noise(raw):
@@ -40,6 +42,10 @@ def _parse_notch_noise(raw):
     except (TypeError, ValueError):
         return None
     return v if (np.isfinite(v) and v > 0) else None
+
+
+_parse_notch_k = _parse_notch_noise
+_parse_notch_threshold = _parse_notch_noise
 
 
 def _parse_notch_freqs(raw):
@@ -297,6 +303,10 @@ class ProbeLog:
             notch = _parse_notch_freqs(nm.group(1)) if nm else ()
             nn = _PROBE_NOISE_RE.search(data, s, end)
             noise_rec = _parse_notch_noise(nn.group(1)) if nn else None
+            nk = _PROBE_NOTCH_K_RE.search(data, s, end)
+            k_rec = _parse_notch_k(nk.group(1)) if nk else None
+            nt = _PROBE_NOTCH_TH_RE.search(data, s, end)
+            th_rec = _parse_notch_threshold(nt.group(1)) if nt else None
             self.blocks.append({
                 "point": 0,
                 "point_total": 0,
@@ -311,6 +321,8 @@ class ProbeLog:
                 "end": end,
                 "notch_freq_hz": notch,
                 "notch_noise": noise_rec,
+                "notch_k": k_rec,
+                "notch_threshold": th_rec,
             })
 
         # 这份文件里究竟有哪些通道有数据（有的固件只采 az）。
@@ -512,6 +524,10 @@ class PresbufLog(ProbeLog):
             notch = _parse_notch_freqs(nm.group(1)) if nm else ()
             nn = _PROBE_NOISE_RE.search(data, s, e)
             noise_rec = _parse_notch_noise(nn.group(1)) if nn else None
+            nk = _PROBE_NOTCH_K_RE.search(data, s, e)
+            k_rec = _parse_notch_k(nk.group(1)) if nk else None
+            nt = _PROBE_NOTCH_TH_RE.search(data, s, e)
+            th_rec = _parse_notch_threshold(nt.group(1)) if nt else None
             self.blocks.append({
                 "point": 1,
                 "point_total": 1,
@@ -526,6 +542,8 @@ class PresbufLog(ProbeLog):
                 "end": e,
                 "notch_freq_hz": notch,
                 "notch_noise": noise_rec,
+                "notch_k": k_rec,
+                "notch_threshold": th_rec,
             })
             self._by_ps[(1, i + 1)] = i
         self._points = ([{"point": 1, "x": None, "y": None, "count": n}]

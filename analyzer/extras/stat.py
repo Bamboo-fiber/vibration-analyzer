@@ -292,7 +292,9 @@ class StatPageMixin:
                 "SNR 通过线，可以填到 1000。只改判据、不重算指标：\n"
                 "拖滑块或改这里，成功率热点图立刻跟着变。\n"
                 "滑块是对数刻度：0.5 → 5 → 10 → 100 → 1000。\n"
-                "常用：5（达标）/ 10（严格）/ 20（很干净）。")
+                "常用：5（达标）/ 10（严格）/ 20（很干净）。\n"
+                "日志带 notch_k（固件阈值 = notch_k × notch_noise）时，\n"
+                "打开文件会自动把这里设成文件的 notch_k（例如 4.5）。")
 
         ttk.Separator(r2, orient="vertical").pack(side=tk.LEFT, fill=tk.Y,
                                                   padx=8, pady=2)
@@ -854,6 +856,51 @@ class StatPageMixin:
         return round(v, 2) if v < 100 else round(v)
 
 
+    def _log_notch_k(self):
+        """日志每块记录的固件阈值倍数 notch_k（notch_threshold = k × notch_noise）。
+        取第一块有值的；老日志没有该字段返回 None。"""
+        log = getattr(self, "log", None)
+        if log is None:
+            return None
+        try:
+            n = int(getattr(log, "n_blocks", 0) or 0)
+        except (TypeError, ValueError):
+            return None
+        for i in range(n):
+            try:
+                k = (log.block_meta(i) or {}).get("notch_k")
+            except Exception:                   # noqa: BLE001
+                continue
+            if k is None:
+                continue
+            try:
+                v = float(k)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(v) and v > 0:
+                return v
+        return None
+
+
+    def _stat_sync_file_threshold(self):
+        """换到带 notch_k 的文件时，把 SNR 阈值自动设成文件的 notch_k。
+
+        固件按「信号 ≥ notch_k × notch_noise」触发；统计页要复现同一判据，
+        默认不再用 5。同一文件只自动设一次，之后用户仍可手动改滑块。"""
+        log = getattr(self, "log", None)
+        if log is None or getattr(self, "_stat_thr_log", None) is log:
+            return
+        self._stat_thr_log = log
+        k = self._log_notch_k()
+        if not k:
+            return
+        try:
+            self.stat_snr_txt.set(f"{k:g}")
+            self.stat_snr_pos.set(self._snr_to_pos(k))
+        except (AttributeError, tk.TclError):
+            pass
+
+
     def _stat_threshold(self):
         """SNR 通过线（滑块 / 输入框同一份）。"""
         try:
@@ -1049,6 +1096,7 @@ class StatPageMixin:
         if self.log is None:
             self._stat_draw_msg("请先打开文件（Ctrl+O）")
             return
+        self._stat_sync_file_threshold()
         prm = self._stat_params()
         key = self._stat_key_for(prm)
         if (not force) and key == self._stat_key and self._stat_rows:
@@ -1418,6 +1466,7 @@ class StatPageMixin:
         if self.log is None:
             self._stat_draw_msg("请先打开文件（Ctrl+O）")
             return
+        self._stat_sync_file_threshold()
         # 换了文件：选中的坐标作废（新文件里同坐标是另一批数据，留着会误导）
         if self._stat_pick and self._stat_pick_log is not self.log:
             self._stat_pick = None
