@@ -599,8 +599,11 @@ class StatPageMixin:
                 prm["chain"] = [(str(k), float(f),
                                  None if p is None else float(p))
                                 for k, f, p in chain]
-            # 自动频点陷波：每个测点一份公式（freq 因坐标而异）。
-            # 给了 by_point 时 worker 按块所属测点挑公式，prm["expr"] 只当兜底/显示。
+            # 自动频点陷波：
+            #   by_block —— 文件记录的 notch_freq_hz 逐块不同（按块下标挑公式）
+            #   by_point —— 旧日志没有该字段时按测点扫谱（按测点挑公式）
+            if calc.get("by_block"):
+                prm["by_block"] = dict(calc["by_block"])
             if calc.get("by_point"):
                 prm["by_point"] = dict(calc["by_point"])
         # 起始点 / 截断点：计算页另存了一份 `_calc_range`，
@@ -995,6 +998,18 @@ class StatPageMixin:
     def _stat_key_for(self, prm=None):
         """参数指纹：只有这些变了才需要重算（阈值 / 统计量 / 对齐都不用）。"""
         prm = prm or self._stat_params()
+        bb = prm.get("by_block")
+        if bb:
+            # 文件记录频点：口径就是「块下标 → 公式」这张表本身；
+            # 表达式框跟着当前块变只是显示，不该让统计反复重算。
+            return (id(self.log), "by_block",
+                    tuple(sorted((int(k), str(v)) for k, v in bb.items())),
+                    prm["tail"], prm["capb"], prm.get("npt", 0),
+                    prm.get("trim", 0), prm.get("cut", 0),
+                    prm.get("metric_win", 0),
+                    bool(prm.get("lines")), prm.get("lines_ch", ""),
+                    prm.get("rhead", RATIO_HEAD),
+                    prm.get("rwin", RATIO_WIN))
         bp = prm.get("by_point")
         if bp:
             # 按坐标自适应时口径就是「测点 → 公式」这张表本身；
@@ -1064,7 +1079,9 @@ class StatPageMixin:
             # 「对消频段」视图：每块多跑一遍自动找线（只看一个通道，省时间）
             want_lines = bool(prm.get("lines"))
             lch = prm.get("lines_ch") or ""
-            # 自动频点陷波：测点 -> 该测点自己的公式；没有就用统一 expr
+            # 自动频点陷波：文件记录的按块挑公式（notch_freq_hz 逐块），
+            # 老日志扫谱的按测点挑；两者都没有就用统一 expr。
+            expr_block = prm.get("by_block") or {}
             expr_map = prm.get("by_point") or {}
 
             # 抽样：一个测点动辄上千块时全算要几分钟，这里按上限等间隔抽。
@@ -1110,7 +1127,9 @@ class StatPageMixin:
                 if token != self._stat_token:
                     return                      # 有更新的任务了，直接退出
                 blk = log.block_meta(i)
-                bexpr = expr_map.get(blk.get("point")) or prm.get("expr")
+                bexpr = (expr_block.get(i)
+                         or expr_map.get(blk.get("point"))
+                         or prm.get("expr"))
                 strain, imu = log.load_block(i)
 
                 # 应变片有效性：末端没有离散台阶的整条作废（见 strain_gate）
@@ -1541,8 +1560,12 @@ class StatPageMixin:
         prm = self._stat_params()
         calc = getattr(self, "_calc_prm", None)
         name = ch.upper() if ch != "raw" else self._strain_name()
+        bb = (calc or {}).get("by_block") or {}
         bp = (calc or {}).get("by_point") or {}
-        if bp:
+        if bb:
+            head = (f"公式（计算页）：自动频点陷波 · 按块用文件记录的 3 个频点"
+                    f"（{len(bb)} 块 / {len(set(bb.values()))} 种公式；当前轴 {name}）")
+        elif bp:
             head = (f"公式（计算页）：自动频点陷波 · 按坐标自适应"
                     f"（{len(bp)} 个测点各用本测点主峰频点；当前轴 {name}）")
         elif calc and calc.get("expr"):
@@ -3596,8 +3619,18 @@ class StatPageMixin:
                 w.writerow(["# 文件", name])
                 w.writerow(["# 通道", ch])
                 calc = getattr(self, "_calc_prm", None)
+                bb = (calc or {}).get("by_block") or {}
                 bp = (calc or {}).get("by_point") or {}
-                if bp:
+                if bb:
+                    cnt = {}
+                    for v in bb.values():
+                        cnt[v] = cnt.get(v, 0) + 1
+                    w.writerow(["# 公式（来自计算页·自动频点陷波）",
+                                f"按块用文件记录的 notch_freq_hz：{len(bb)} 块，"
+                                f"共 {len(cnt)} 种公式"])
+                    for e, c in cnt.items():
+                        w.writerow([f"# 公式（{c} 块）", e])
+                elif bp:
                     w.writerow(["# 公式（来自计算页·自动频点陷波）",
                                 f"按坐标自适应：{len(bp)} 个测点，"
                                 f"每个测点用自己的 3 个频点陷波"])
@@ -3794,8 +3827,13 @@ class StatPageMixin:
             scope = getattr(self, "stat_scope_var", None)
             allrec = scope is not None and scope.get() == "全部记录"
             calc = getattr(self, "_calc_prm", None)
+            bb = (calc or {}).get("by_block") or {}
             bp = (calc or {}).get("by_point") or {}
-            if bp:
+            if bb:
+                f_txt = (f"自动频点陷波（按块用文件记录的 3 个频点）："
+                         f"{len(bb)} 块，共 {len(set(bb.values()))} 种公式")
+                f_src = "计算页「自动频点陷波」按钮（notch_freq_hz）"
+            elif bp:
                 f_txt = (f"自动频点陷波（按坐标自适应）：{len(bp)} 个测点，"
                          f"每个测点用自己的 3 个频点陷波")
                 f_src = "计算页「自动频点陷波」按钮"
@@ -4268,8 +4306,9 @@ class StatPageMixin:
 
         old = getattr(self, "_calc_prm", None)
         got.update(rng)                     # 起始点 / 截断点进统计口径
-        # 自动频点陷波：按钮扫描出的「测点 → 公式」表跟着口径一起走。
-        # （每个测点一套频点；表达式框里那行只代表当前测点。）
+        # 自动频点陷波：按钮生成「块/测点 → 公式」表跟着口径一起走。
+        # （文件记录的 notch_freq_hz 按块放 by_block；旧日志扫谱的按测点放 by_point。
+        #  表达式框里那行只代表当前块/当前测点。）
         auto = None
         if cp is not None and hasattr(cp, "get_auto_notch"):
             try:
@@ -4277,7 +4316,10 @@ class StatPageMixin:
             except Exception:               # noqa: BLE001
                 auto = None
         if auto and auto.get("exprs"):
-            got["by_point"] = dict(auto["exprs"])
+            if auto.get("src") == "file":
+                got["by_block"] = dict(auto["exprs"])
+            else:
+                got["by_point"] = dict(auto["exprs"])
         # 先记下参数：统计页是惰性建的，还没建出来时也要把口径存住，
         # 等它建出来（_stat_on_show）直接就用这份，不会退回默认值
         self._calc_prm = got
@@ -4301,6 +4343,14 @@ class StatPageMixin:
         def _sig(p):
             if not p:
                 return None
+            bb = p.get("by_block")
+            if bb:
+                # 文件记录频点：口径就是「块下标 → 公式」这张表；
+                # 表达式框/当前块变了不算改口径
+                return ("by_block",
+                        tuple(sorted((int(k), str(v))
+                                     for k, v in bb.items())),
+                        int(p.get("trim") or 0), int(p.get("cut") or 0))
             bp = p.get("by_point")
             if bp:
                 # 按测点自适应：口径就是这张映射表；表达式框/当前测点变了不算改口径

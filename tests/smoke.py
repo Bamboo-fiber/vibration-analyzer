@@ -63,6 +63,8 @@ def make_probe_log(path, blocks=3, n_strain=64, n_imu=200):
         out.append("gyro_y: [%s]" % ",".join("%d" % v for v in gy))
         out.append("gyro_z: [%s]" % ",".join("%d" % v for v in gz))
         out.append("imu_samples_logged: %d" % n_imu)
+        out.append("notch_freq_hz: %.3f, %.3f, %.3f" % (
+            40.0 + 10.0 * b, 80.0 + 15.0 * b, 120.0 + 5.0 * b))
         out.append("#" * 18)
         out.append("")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -555,7 +557,7 @@ def main():
     check("统计按计算页公式重算", _stat_formula_sync)
 
     def _auto_notch_gui():
-        """自动频点陷波按钮：按测点生成公式，统计按各测点公式重算。"""
+        """自动频点陷波按钮：优先用文件记录的 3 个频点；统计按块计算。"""
         from analyzer.config import IMU_CHANNELS, IMU_COL0
         from analyzer.dsp.metrics import formula_metrics
         from analyzer.dsp.spectrum import _estimate_fs
@@ -570,23 +572,26 @@ def main():
         cp._auto_notch_click()
         root.update()
         st = cp._auto_notch
-        assert st and st.get("log_id") == id(win.log), "没扫出自动频点"
+        assert st and st.get("log_id") == id(win.log), "没读出文件频点"
+        assert st.get("src") == "file", st.get("src")
         exprs = st["exprs"]
-        assert len(exprs) >= 2, exprs
-        cur_pt = win.current_block_meta().get("point")
-        assert cp.expr_text.get("1.0", "end-1c").strip() == exprs[cur_pt], \
+        assert set(exprs) == {0, 1, 2}, exprs.keys()
+        # 第 1 块的文件频点是 40/80/120 → Q = f/8 = 5/10/15
+        assert "notch(notch(notch(az, 40.0000, 5), 80.0000, 10), 120.0000, 15)" \
+            in exprs[0], exprs[0]
+        assert exprs[0] != exprs[1] != exprs[2], exprs
+        cur_idx = win.cur_idx
+        assert cp.expr_text.get("1.0", "end-1c").strip() == exprs[cur_idx], \
             cp.expr_text.get("1.0", "end")
-        assert win._calc_prm.get("by_point") == exprs, "by_point 没同步"
-        # 切到另一个测点的块：表达式框跟着换成那个测点的公式，状态还在
-        other = next(p for p in exprs if p != cur_pt)
-        idx_other = next(i for i in range(win.log.n_blocks)
-                         if win.log.block_meta(i).get("point") == other)
-        win.cur_idx = idx_other
+        assert win._calc_prm.get("by_block") == exprs, "by_block 没同步"
+        assert not (win._calc_prm or {}).get("by_point")
+        # 切到另一块：表达式框跟着换成那一块的公式，状态还在
+        win.cur_idx = 1
         cp.plot()
         root.update()
-        assert cp._auto_notch is not None, "切测点不该退出自适应"
-        assert cp.expr_text.get("1.0", "end-1c").strip() == exprs[other]
-        # 统计页：每块按自己测点的公式算
+        assert cp._auto_notch is not None, "切块不该退出自适应"
+        assert cp.expr_text.get("1.0", "end-1c").strip() == exprs[1]
+        # 统计页：每块按自己文件记录频点的公式算
         nb.select(by_name["统计"])
         root.update()
         win._stat_go(force=True)
@@ -595,34 +600,35 @@ def main():
             root.update()
             time.sleep(0.02)
         assert not win._stat_busy and win._stat_rows, "统计没算完"
-        row = next((r for r in win._stat_rows if r["point"] == other), None)
+        row = next((r for r in win._stat_rows if r["idx"] == 1), None)
         assert row is not None
         _s, imu = win.log.load_block(row["idx"])
         tt = imu[:, 1].astype(float)
         az = imu[:, IMU_COL0 + IMU_CHANNELS.index("az")].astype(float)
         mm = formula_metrics(az, tt, _estimate_fs(tt),
-                             expr=exprs[other], axis="az")
+                             expr=exprs[1], axis="az")
         got = row["m"]["az"]
         assert abs(got["noise"] - mm["noise"]) < 1e-6 * max(1.0, abs(mm["noise"])), \
             (got["noise"], mm["noise"])
         assert abs(got["peak"] - mm["peak"]) < 1e-6 * max(1.0, abs(mm["peak"]))
-        assert "自动频点陷波" in win.stat_formula.cget("text")
-        # 手动改表达式框 → 退出自适应，by_point 清掉
+        ftxt = win.stat_formula.cget("text")
+        assert "自动频点陷波" in ftxt and "文件记录" in ftxt, ftxt
+        # 手动改表达式框 → 退出自适应，by_block 清掉
         win.cur_idx = 0
         cp.expr_text.delete("1.0", "end")
         cp.expr_text.insert("1.0", "notch(az, 50, 5)")
         cp.plot()
         root.update()
         assert cp._auto_notch is None, "手改表达式应退出自适应"
-        assert not (win._calc_prm or {}).get("by_point")
+        assert not (win._calc_prm or {}).get("by_block")
         t0 = time.time()                   # 退回单一公式口径后的重算也等它跑完
         while getattr(win, "_stat_busy", False) and time.time() - t0 < 30:
             root.update()
             time.sleep(0.02)
         assert not win._stat_busy
-        return "测点 %s 公式 %s" % (other, exprs[other][:44] + "…")
+        return "块 2 公式 %s" % (exprs[1][:44] + "…")
 
-    check("自动频点陷波（按测点）", _auto_notch_gui)
+    check("自动频点陷波（文件频点）", _auto_notch_gui)
 
     def _spec_bands():
         """频谱页：框选不改 N/df，只多出色带标出选中段频段。"""

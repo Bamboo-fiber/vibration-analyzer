@@ -17,6 +17,33 @@ from analyzer.config import IMU_CHANNELS, IMU_SENSOR_NAMES, _HEADER_RE, _KV_PAIR
 __all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTimingLog", "ImuCsvLog"]
 
 
+_PROBE_NOTCH_RE = re.compile(rb"(?m)^notch_freq_hz:[ \t]*([^\r\n]*)")
+
+
+def _parse_notch_freqs(raw):
+    """把 ``notch_freq_hz: 84.635, 175.781, 61.849`` 解析成 (f1, f2, f3)。
+
+    固件在每个块里记录的「自动扫出来的 3 个陷波频点」。没有/解析不了返回 ()。
+    """
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw).decode("ascii", "ignore")
+    if isinstance(raw, str):
+        parts = raw.split(",")
+    elif isinstance(raw, (list, tuple)):
+        parts = raw
+    else:
+        return ()
+    out = []
+    for v in parts:
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(f) and f > 0:
+            out.append(f)
+    return tuple(out)
+
+
 class GridLog:
     """网格日志：索引 + 按需加载。"""
 
@@ -242,6 +269,10 @@ class ProbeLog:
 
         for i, (s, gx, gy, run, run_total) in enumerate(starts):
             end = starts[i + 1][0] if i + 1 < len(starts) else len(data)
+            # 固件扫出的 3 个陷波频点（notch_freq_hz）直接留在块元数据里，
+            # 计算页「自动频点陷波」优先用它，不再自己重扫频谱。
+            nm = _PROBE_NOTCH_RE.search(data, s, end)
+            notch = _parse_notch_freqs(nm.group(1)) if nm else ()
             self.blocks.append({
                 "point": 0,
                 "point_total": 0,
@@ -254,6 +285,7 @@ class ProbeLog:
                 "run_total": run_total,
                 "offset": s,
                 "end": end,
+                "notch_freq_hz": notch,
             })
 
         # 这份文件里究竟有哪些通道有数据（有的固件只采 az）。
@@ -451,6 +483,8 @@ class PresbufLog(ProbeLog):
         n = len(spans)
         self.blocks = []
         for i, (s, e) in enumerate(spans):
+            nm = _PROBE_NOTCH_RE.search(data, s, e)
+            notch = _parse_notch_freqs(nm.group(1)) if nm else ()
             self.blocks.append({
                 "point": 1,
                 "point_total": 1,
@@ -463,6 +497,7 @@ class PresbufLog(ProbeLog):
                 "run_total": 0,
                 "offset": s,
                 "end": e,
+                "notch_freq_hz": notch,
             })
             self._by_ps[(1, i + 1)] = i
         self._points = ([{"point": 1, "x": None, "y": None, "count": n}]

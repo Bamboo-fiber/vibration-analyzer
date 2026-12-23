@@ -31,6 +31,31 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.9 — 2026-12-23 · Auto Notch reads the file's recorded `notch_freq_hz`
+
+`APP_VERSION` 2.6.8 → **2.6.9**. No firmware change.
+
+- **「自动频点陷波」 no longer scans the spectrum when the log records the
+  frequencies.** Every `=== probe at …` block in the log carries
+  `notch_freq_hz: f1, f2, f3` (the three notch frequencies measured by the
+  firmware). `ProbeLog` / `PresbufLog` now parse it into
+  `block_meta(i)["notch_freq_hz"]` (and `FolderLog` copies it through), and the
+  Calculate-tab button builds each block's formula directly from those three
+  frequencies with the existing fixed 8 Hz bandwidth (`Q = f / 8`) and baseline
+  window. The in-file facts are per block / per run, so each block uses its own
+  recorded triple; the expression box follows the current block when browsing.
+  Only when a log has no `notch_freq_hz` field does the button fall back to
+  averaging amplitude spectra per point (previous behaviour).
+- **Statistics uses the per-block formula map.** `_calc_prm["by_block"]` maps
+  block index → formula (fingerprinted as a whole); the statistics worker,
+  footer, CSV and HTML report handle it (`by_point` remains for the fallback
+  scan path). Status line reports "自动频点陷波（文件记录）：N 个测点 / M 块，
+  共 K 组频点" plus the current block's three frequencies and run.
+- Smoke test `make_probe_log` now writes `notch_freq_hz` lines; the GUI test
+  `自动频点陷波（文件频点）` verifies the generated formulas use 40/80/120 etc.
+  from the file, per-block expression sync, per-block statistics and exit on
+  manual edit. The synthetic scan-fallback test stays as before.
+
 ### 2.6.8 — 2026-12-23 · Auto Notch: fixed 8 Hz notch bandwidth
 
 `APP_VERSION` 2.6.7 → **2.6.8**. No firmware change.

@@ -40,6 +40,42 @@ AUTO_NOTCH_WIN = 32         # 当前表达式没写 baseline 窗时的默认
 AUTO_NOTCH_MAX_BLOCKS = 48  # 每个测点最多平均多少块（均匀抽样）
 
 
+def _recorded_notch_freqs(log):
+    """读日志每块元数据里的 ``notch_freq_hz``（固件记录的 3 个频点）。
+
+    返回 {块下标: [f1, f2, f3]}；没有这个字段（旧日志 / 合成日志）返回 {}。
+    """
+    out = {}
+    n = int(getattr(log, "n_blocks", 0) or 0)
+    for i in range(n):
+        try:
+            blk = log.block_meta(i)
+        except Exception:                   # noqa: BLE001
+            continue
+        if not isinstance(blk, dict):
+            continue
+        raw = blk.get("notch_freq_hz")
+        if raw is None:
+            continue
+        if isinstance(raw, str):
+            parts = raw.split(",")
+        elif isinstance(raw, (list, tuple)):
+            parts = raw
+        else:
+            continue
+        vals = []
+        for v in parts:
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(f) and f > 0:
+                vals.append(round(f, 4))
+        if vals:
+            out[i] = vals[:AUTO_NOTCH_K]
+    return out
+
+
 def _scan_auto_notch(log, ch="az", k=AUTO_NOTCH_K,
                      max_blocks=AUTO_NOTCH_MAX_BLOCKS):
     """按坐标（测点）扫干扰频点：同测点多块幅值谱取平均，再取前 k 个峰。
@@ -221,14 +257,14 @@ class CalcPanel(tk.Frame):
                             style="GV.TButton")
         b_auto.pack(side=tk.LEFT, padx=4)
         ToolTip(b_auto,
-                "按坐标（测点）扫频：同一测点的多块数据平均幅值谱里取最强的\n"
-                "3 个峰，给每个测点各生成一份陷波公式：\n"
+                "优先用日志里每块记录的 notch_freq_hz（固件扫出的 3 个频点），\n"
+                "给每个测点/轮次生成自己的陷波公式：\n"
                 "    diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2),\n"
                 "        f3, Q3), 窗口)))\n"
+                "（没有 notch_freq_hz 的旧日志才退回按幅值谱扫描。）\n"
                 "每个频点的陷波总带宽固定 8 Hz（±4 Hz），Q 按 Q = f / 8 逐点算。\n"
                 "基线窗沿用当前表达式里的写法（没写就 32）。\n"
-                "扫描通道优先取表达式里引用的轴，否则跟主峰栏当前通道。\n"
-                "表达式框显示当前测点的公式；统计页按每个测点自己的公式算 SNR。\n"
+                "表达式框显示当前块的公式；统计页按每块自己的频点算 SNR。\n"
                 "手动改表达式框任意字符（或换文件）就退出自适应。")
 
         # 高级区默认收起：滤波和小波加起来 200 多 px，收起来图能高一倍
@@ -1915,9 +1951,9 @@ class CalcPanel(tk.Frame):
         return st
 
     def _auto_notch_sync(self):
-        """切到别的测点时把表达式框换成那个测点的公式；手改则退出自适应。
+        """切到别的测点/轮次时把表达式框换成那一块用的公式；手改则退出自适应。
 
-        浏览不同测点（阈块/跳转）只是换公式文本，统计口径（by_point）
+        浏览不同测点或轮次只是换公式文本，统计口径（by_block / by_point）
         没变，`_calc_to_stat` 看指纹相同不会重算；用户在框里改了任意
         字符（或撤销、换文件）就退出自适应，统计回到单一公式口径。
         """
@@ -1927,12 +1963,16 @@ class CalcPanel(tk.Frame):
         if st.get("log_id") != id(getattr(self.viewer, "log", None)):
             self._auto_notch = None
             return
-        try:
-            blk = self.viewer.current_block_meta() or {}
-        except Exception:                   # noqa: BLE001
-            blk = {}
         exprs = st.get("exprs") or {}
-        target = exprs.get(blk.get("point"))
+        if st.get("src") == "file":
+            idx = getattr(self.viewer, "cur_idx", None)
+            target = exprs.get(idx)
+        else:
+            try:
+                blk = self.viewer.current_block_meta() or {}
+            except Exception:               # noqa: BLE001
+                blk = {}
+            target = exprs.get(blk.get("point"))
         if not target:
             return
         try:
@@ -1942,12 +1982,12 @@ class CalcPanel(tk.Frame):
         if txt == target:
             return
         if txt in set(exprs.values()):
-            self._set_expr_text([target])   # 还是自动公式，只是别的测点
+            self._set_expr_text([target])   # 还是自动公式，只是别的块/测点
             return
         self._auto_notch = None             # 用户改过表达式 → 退出
 
     def _auto_notch_click(self):
-        """「自动频点陷波」按钮：按坐标扫 3 个频点，生成按测点自适应公式。"""
+        """「自动频点陷波」：优先用文件记录的 notch_freq_hz，缺字段才扫频谱。"""
         log = getattr(self.viewer, "log", None)
         env, _title = self._get_env()
         if env is None or log is None or not getattr(log, "n_blocks", 0):
@@ -1966,6 +2006,57 @@ class CalcPanel(tk.Frame):
         if not ch:
             ch = self._peak_channel(env) or "az"
         bw, win = self._auto_notch_params()
+
+        # ---- 1. 文件里每块都记着固件扫出的 3 个频点（notch_freq_hz）----
+        rec = _recorded_notch_freqs(log)
+        if rec:
+            expr_cache = {}
+            exprs = {}
+            freqs = {}
+            for i in range(int(log.n_blocks)):
+                fqs = rec.get(i) or []
+                key = tuple(fqs)
+                e = expr_cache.get(key)
+                if e is None:
+                    e = _auto_notch_expr(ch, fqs, bw=bw, win=win)
+                    expr_cache[key] = e
+                exprs[i] = e
+                if fqs:
+                    freqs[i] = list(fqs)
+            cur_idx = int(getattr(self.viewer, "cur_idx", 0) or 0)
+            cur = exprs.get(cur_idx) or next(iter(exprs.values()))
+            try:
+                blk = self.viewer.current_block_meta() or {}
+            except Exception:               # noqa: BLE001
+                blk = {}
+            pt = blk.get("point")
+            gx, gy = blk.get("x"), blk.get("y")
+            where = ("(%.0f,%.0f)" % (gx, gy)) \
+                if (gx is not None and gy is not None) else ""
+            run = blk.get("run")
+            run_txt = f" 第 {run} 轮" if run else ""
+            self._auto_notch = {
+                "ch": ch, "bw": bw, "win": win, "k": AUTO_NOTCH_K,
+                "src": "file", "freqs": freqs, "exprs": exprs,
+                "log_id": id(log),
+            }
+            self._snapshot()
+            self._set_expr_text([cur])
+            self.plot()
+            npt = len(getattr(log, "points", None) or []) or len(
+                {log.block_meta(i).get("point")
+                 for i in range(int(log.n_blocks))})
+            fqs = " / ".join("%.2f" % v for v in (freqs.get(cur_idx) or []))
+            fqs = (fqs + " Hz") if fqs else "该块没记录频点"
+            self.status_var.set(
+                f"自动频点陷波（文件记录）：{npt} 个测点 / {len(exprs)} 块，"
+                f"共 {len(expr_cache)} 组频点（{ch}，固定带宽 {bw:g} Hz / "
+                f"±{bw / 2:g} Hz，基线 {win} 点）；"
+                f"当前块 测点 {pt}{where}{run_txt}：{fqs}；"
+                "统计页已按各块记录的频点同步")
+            return
+
+        # ---- 2. 旧日志没有 notch_freq_hz：退回按测点扫幅值谱 ----
         try:
             self.configure(cursor="watch")
             self.update_idletasks()
@@ -1996,6 +2087,7 @@ class CalcPanel(tk.Frame):
         cur = exprs.get(pt) or next(iter(exprs.values()))
         self._auto_notch = {
             "ch": ch, "bw": bw, "win": win, "k": AUTO_NOTCH_K,
+            "src": "scan",
             "freqs": {p: list(d["freqs"]) for p, d in res.items()},
             "exprs": exprs,
             "xy": {p: (d.get("x"), d.get("y")) for p, d in res.items()},
@@ -2011,7 +2103,8 @@ class CalcPanel(tk.Frame):
         fqs = " / ".join("%.2f" % v for v in (info.get("freqs") or []))
         fqs = (fqs + " Hz") if fqs else "未找到明显峰"
         self.status_var.set(
-            f"自动频点陷波：{len(res)} 个测点 × 最多 {AUTO_NOTCH_K} 个频点"
+            f"自动频点陷波（无 notch_freq_hz，按频谱扫描）：{len(res)} 个测点 "
+            f"× 最多 {AUTO_NOTCH_K} 个频点"
             f"（{ch}，固定带宽 {bw:g} Hz / ±{bw / 2:g} Hz，基线 {win} 点）；"
             f"当前测点 {pt}{where}：{fqs}；"
             "统计页已按各测点自己的公式同步")
