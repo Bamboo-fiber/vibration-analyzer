@@ -251,23 +251,28 @@ def _auto_notch_freqs(f, amp, k=3, df=None):
 
 
 AUTO_NOTCH_BW = 8.0         # 自动频点陷波的陷波总带宽（Hz，±4 Hz）
+AUTO_NOTCH_SPAN = 64        # 固件基线滑窗总长（前 32 点均值，pres_tri_check）
 
 
-def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32):
+def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32,
+                     span=AUTO_NOTCH_SPAN):
     """按频点表拼「多级陷波 → 去基线 → 平方 → 差分」的统计口径：
 
-        diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))
+        diff(square(baseline(notch(notch(notch(az, f1, Q1, 1), f2, Q2, 1),
+                                    f3, Q3, 1), win, span)))
 
     和计算页「自动频点陷波」按钮写进表达式框的完全一样；统计页按测点
     各用一份。freqs 可以是空表（该测点没有明显峰 → 只做基线）。
 
-    顺序与 MF079 固件 `pres_notch_enable` 完全一致（prtouch_v3_wrapper.py
-    `_notch_diff_noise` / src/prtouch_v3.c `pres_tri_check`）：先三级 IIR
-    陷波，再去基线（减前一段均值），然后平方，最后对相邻平方值取差
-    （adiff = |sq[n] - sq[n-1]|）。固件记录 notch_threshold = notch_k ×
-    notch_noise 用的就是这个「平方后作差」的量，所以公式必须写
-    diff(square(baseline(...)))；反过来 square(diff(...)) 得到的是
-    「差分再平方」，量纲和数值都对不上固件阈值和日志里的 notch_noise。
+    顺序/口径与 MF079 固件 `pres_notch_enable` 完全一致：
+    - 三级陷波：每一级写 ``notch(..., 1)`` → 固件同款因果 RBJ biquad
+      （Q=f0/8，单遍逐点、int16 限幅取整；不是默认 filtfilt/FFT 零相位）；
+    - 去基线：``baseline(x, 32, 64)`` → 固件 64 点滑窗取前 32 点均值
+      （``mean(x[n-63..n-32])``，当前点减它；不是末尾 32 点含当前点）；
+    - 平方 → 差分：``sq = (x-baseline)^2``，``adiff = |sq[n]-sq[n-1]|``
+      （对应 prtouch_v3_wrapper.py `_notch_diff_noise` 与 src/prtouch_v3.c
+      `pres_tri_check`）。固件 notch_threshold = notch_k × notch_noise 就是
+      这个平方能量域差分，写反顺序或换通用陷波/基线都会对不上阈值。
 
     陷波带宽固定为 ``bw`` Hz（默认 8 Hz，即 ±4 Hz），所以每个频点的
     Q 不同：``Q = f / bw``（和 notch 里 ``带宽 = f / Q`` 互逆）。
@@ -282,8 +287,11 @@ def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32):
     for fq in (freqs or []):
         fq = float(fq)
         q = fq / bw
-        inner = "notch(%s, %.4f, %s)" % (inner, fq, "%.6g" % q)
-    return "diff(square(baseline(%s, %d)))" % (inner, int(win))
+        # 第 4 个参数 causal=1：走固件同款因果 RBJ 二阶陷波（单遍、逐点限幅取整），
+        # 不是软件默认的 filtfilt / FFT 零相位陷波
+        inner = "notch(%s, %.4f, %s, 1)" % (inner, fq, "%.6g" % q)
+    return "diff(square(baseline(%s, %d, %d)))" % (
+        inner, int(win), int(span))
 
 
 def _segment_bands(x, fs, n_full, win_name, detrend_mode, rel=0.1,

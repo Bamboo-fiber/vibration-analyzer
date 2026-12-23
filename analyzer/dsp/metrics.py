@@ -126,9 +126,10 @@ def _apply_ops(arr, fs, ops, filt=None, fit_idx=None):
                 xf = auto_cancel(xf, fs, n_max=int(f_), fmin=p_,
                                  fit_idx=fit_idx)
             elif kind == "base":
-                # ("base", 窗口点数, None)：均值基线。长度不变，两端凑不满
-                # 窗口的点是 NaN —— 后面取最大值要按有值的点算
-                xf = base_sub(xf, int(f_))
+                # ("base", 均值点数, span)：均值基线。span 给了就按固件
+                # 64 窗取前 32 点均值（baseline(x, 32, 64)）。长度不变，
+                # 开头凑不满窗口的点是 NaN —— 后面取最大值按有值的点算。
+                xf = base_sub(xf, int(f_), int(p_) if p_ else None)
             else:
                 # 陷波是整段滤波，NaN 会被 filtfilt / FFT 撒满全段（均值基线
                 # 两端留空就会踩到）。先按邻近值填洞、滤完再把空位还原：

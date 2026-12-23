@@ -259,9 +259,10 @@ class CalcPanel(tk.Frame):
         ToolTip(b_auto,
                 "优先用日志里每块记录的 notch_freq_hz（固件扫出的 3 个频点），\n"
                 "给每个测点/轮次生成自己的陷波公式：\n"
-                "    diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2),\n"
-                "        f3, Q3), 窗口)))\n"
-                "顺序与固件 pres_notch 触发判定一致：陷波 → 去基线 → 平方 → 差分。\n"
+                "    diff(square(baseline(notch(notch(notch(az, f1, Q1, 1), f2, Q2, 1),\n"
+                "        f3, Q3, 1), 32, 64)))\n"
+                "口径与固件 pres_notch 触发判定一致：因果 RBJ 陷波（第4参数 1）→\n"
+                "64 窗前32点基线 → 平方 → 差分。\n"
                 "（没有 notch_freq_hz 的旧日志才退回按幅值谱扫描。）\n"
                 "每个频点的陷波总带宽固定 8 Hz（±4 Hz），Q 按 Q = f / 8 逐点算。\n"
                 "基线窗沿用当前表达式里的写法（没写就 32）。\n"
@@ -775,22 +776,30 @@ class CalcPanel(tk.Frame):
     def _on_canvas_resize(self, event):
         if event.width < 120 or event.height < 80:
             return
-        self._adjust_layout(event.height)
+        self._adjust_layout(event.height, event.width)
         try:
             self.canvas.draw_idle()
         except Exception:   # noqa: BLE001
             pass
 
-    def _adjust_layout(self, height=None):
-        """按图表高度调边距/字号：图很矮时收紧上下留白，避免标题和横轴被裁。
+    def _adjust_layout(self, height=None, width=None):
+        """按图表高度/宽度调边距/字号：图很矮时收紧上下留白，避免标题和横轴被裁。
+
+        图例也跟着窗口缩放：宽度变窄或表达式很长时自动缩小图例字号，
+        避免图例文字比图还宽、盖住曲线（原来固定 9pt 不会变）。
 
         勾了小波尺度图时是上下两张图，边距单独一套（右边还要留色标的位置）。
         """
-        if height is None:
+        if height is None or width is None:
             try:
-                height = self.canvas.get_tk_widget().winfo_height()
+                wgt = self.canvas.get_tk_widget()
+                if height is None:
+                    height = wgt.winfo_height()
+                if width is None:
+                    width = wgt.winfo_width()
             except tk.TclError:
-                height = 400
+                height = 400 if height is None else height
+                width = 900 if width is None else width
         short = height < 320
         if self.axw is not None:
             self.fig.subplots_adjust(
@@ -802,6 +811,7 @@ class CalcPanel(tk.Frame):
                 ax.tick_params(labelsize=6 if short else 8)
             if self.ax.title:
                 self.ax.title.set_fontsize(9 if short else 11)
+            self._fit_legend(width, height)
             self._place_cbar()
             return
         self.fig.subplots_adjust(
@@ -811,6 +821,26 @@ class CalcPanel(tk.Frame):
         self.ax.tick_params(labelsize=7 if short else 9)
         if self.ax.title:
             self.ax.title.set_fontsize(9 if short else 11)
+        self._fit_legend(width, height)
+
+    def _fit_legend(self, width, height):
+        """图例字号随窗口宽高自适应：窗口缩小/表达式很长时自动变小。"""
+        leg = self.ax.get_legend()
+        if leg is None:
+            return
+        base = 9.0 if height >= 320 else 7.0
+        fs = base * min(1.0, max(0.5, width / 980.0))
+        texts = [t.get_text() for t in leg.get_texts()]
+        if texts:
+            maxlen = max(len(t) for t in texts)
+            if maxlen > 0:
+                avail = max(120.0, width * 0.86)      # 图例可用像素宽（估算）
+                dpi = getattr(self.fig, "dpi", 100) or 100
+                fit = avail / (maxlen * 0.52) * 72.0 / dpi
+                fs = min(fs, fit)
+        fs = float(max(4.5, fs))
+        for t in leg.get_texts():
+            t.set_fontsize(fs)
 
     def _place_cbar(self):
         """把尺度图的色标贴到右下子图的右边（subplots_adjust 不会管它）。"""

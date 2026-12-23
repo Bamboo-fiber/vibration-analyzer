@@ -72,13 +72,23 @@ def _movmean(a, w=5):
 
 
 
-def base_sub(x, win=32):
+def base_sub(x, win=32, span=None):
     """把「win 点滑动均值」当基线，逐点减掉 —— 去掉直流 / 慢漂移，撞击尖峰留着。
 
-    窗口取「**以这个点结尾**的 win 个点」（和 MATLAB 的 movmean 末端对齐方式一致）：
+    默认窗口取「**以这个点结尾**的 win 个点」（和 MATLAB 的 movmean 末端对齐方式一致）：
 
         base[i] = mean(x[i-win+1 .. i])
         y[i]    = x[i] - base[i]
+
+    ``span``（第三参数，默认等于 win）用来对齐固件 PRTouch 的 64/32 口径：
+    维护 span 点滑窗（x[i-span+1 .. i]），基线只取**窗前半 win 点**的均值
+    （即更早的那半段），当前点减它：
+
+        base[i] = mean(x[i-span+1 .. i-span+win])
+        y[i]    = x[i] - base[i]
+
+    例如 ``baseline(x, 32, 64)`` 就是 MF079 固件 `pres_tri_check` 的
+    「64 点滑窗 → 减前 32 点均值」，输出从第 span 个点起有效（更早为 NaN）。
 
     为什么不用居中窗口（前后各半个窗口）：这批数据的撞击就在**块尾最后几个点**，
     居中取窗会把最后 win/2 个点挖空 —— 正好挖掉要看的撞击峰。取尾窗只空开头
@@ -103,21 +113,28 @@ def base_sub(x, win=32):
     except (TypeError, ValueError):
         w = 32
     w = max(2, min(w, n))
+    try:
+        sp = int(round(float(span))) if span is not None else w
+    except (TypeError, ValueError):
+        sp = w
+    sp = max(w, min(sp, n))
     fin = np.isfinite(arr)
     if not fin.any():
         return arr.copy()
     y = np.full(n, np.nan)
-    if n < w:
+    if n < sp:
         return y
     v = np.where(fin, arr, 0.0)
     cs = np.concatenate(([0.0], np.cumsum(v)))
     cn = np.concatenate(([0.0], np.cumsum(fin.astype(float))))
-    # s[k] = 窗口 [k, k+w) 的和 → 记到窗口末尾那个点 k+w-1 上
+    # s[k] = 窗口 [k, k+w) 的和。默认（span==w）记到末尾 k+w-1；
+    # span>w 时该均值是滑窗 [i-sp+1, i] 的前半段，记到 i=k+sp-1。
     s = cs[w:] - cs[:-w]
     m = cn[w:] - cn[:-w]
     with np.errstate(invalid="ignore", divide="ignore"):
         base = np.divide(s, m, out=np.full(s.size, np.nan), where=m > 0)
-    y[w - 1:] = arr[w - 1:] - base
+    k_end = n - sp + 1                    # 能完整放下 span 窗的点数
+    y[sp - 1:] = arr[sp - 1:] - base[:k_end]
     return y
 
 

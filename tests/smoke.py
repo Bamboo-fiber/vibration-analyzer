@@ -355,7 +355,8 @@ def main():
         e2 = _auto_notch_expr("az", res[2]["freqs"])
         assert e1 != e2, (e1, e2)
         assert e1.startswith("diff(square(baseline(notch(") \
-            and e1.endswith(", 32)))"), e1
+            and e1.endswith(", 32, 64)))"), e1
+        assert ", 1)" in e1, e1          # 因果固件同款陷波
         c, ops = filter_chain(e1)
         assert c == "az" and [o[0] for o in ops] == \
             ["notch", "notch", "notch", "base"], ops
@@ -586,9 +587,11 @@ def main():
         assert st.get("src") == "file", st.get("src")
         exprs = st["exprs"]
         assert set(exprs) == {0, 1, 2}, exprs.keys()
-        # 第 1 块的文件频点是 40/80/120 → Q = f/8 = 5/10/15
-        assert "notch(notch(notch(az, 40.0000, 5), 80.0000, 10), 120.0000, 15)" \
+        # 第 1 块的文件频点是 40/80/120 → Q = f/8 = 5/10/15；
+        # 第 4 个参数 1 = 固件同款因果二阶陷波，baseline(..., 32, 64) = 64 窗取前 32 均值
+        assert "notch(notch(notch(az, 40.0000, 5, 1), 80.0000, 10, 1), 120.0000, 15, 1)" \
             in exprs[0], exprs[0]
+        assert "baseline(" in exprs[0] and ", 32, 64)))" in exprs[0], exprs[0]
         assert exprs[0] != exprs[1] != exprs[2], exprs
         cur_idx = win.cur_idx
         assert cp.expr_text.get("1.0", "end-1c").strip() == exprs[cur_idx], \

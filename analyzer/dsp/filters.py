@@ -4,6 +4,7 @@
 拆分自原单文件主程序，函数体未改动；改算法只改这里。
 """
 
+import math
 import re
 import threading
 import numpy as np
@@ -237,9 +238,42 @@ def _make_filters(fs):
                         causal=bool(causal))
         return _fft_filter(x, fs, lo, hi, stop=True)
 
+    def _prtouch_notch(x, f0, q):
+        """MF079 固件同款因果二阶陷波：RBJ notch，逐点递推、int16 限幅取整。
+
+        对应 prtouch_v3_wrapper.py `_notch_filter` / src/prtouch_v3.c
+        `notch_apply`：Q = f0/bw、w0=2πf0/fs、alpha=sin(w0)/(2Q)；
+        y[n]=b0x[n]+b1x[n-1]+b2x[n-2]-a1y[n-1]-a2y[n-2]，
+        每级输出限幅 [-32768, 32767] 并四舍五入（固件每级都做）。
+        状态从 0 开始、单遍因果，不做 filtfilt（那是离线零相位口径）。
+        """
+        if f0 <= 0 or f0 >= nyq:
+            return np.asarray(x, dtype=float)
+        w0 = 2.0 * math.pi * f0 / fs
+        c, s_ = math.cos(w0), math.sin(w0)
+        alpha = s_ / (2.0 * q)
+        a0 = 1.0 + alpha
+        b0, b1, b2 = 1.0 / a0, -2.0 * c / a0, 1.0 / a0
+        a1, a2 = -2.0 * c / a0, (1.0 - alpha) / a0
+        x1 = x2 = y1 = y2 = 0.0
+        out = [0.0] * len(x)
+        for i, v in enumerate(np.asarray(x, dtype=float).tolist()):
+            yv = b0 * v + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+            x2, x1 = x1, v
+            y2, y1 = y1, yv          # 递推状态用未限幅的浮点 y（同固件/wrapper）
+            yc = yv
+            if yc > 32767.0:
+                yc = 32767.0
+            elif yc < -32768.0:
+                yc = -32768.0
+            out[i] = float(int(yc + 0.5) if yc >= 0.0 else int(yc - 0.5))
+        return np.asarray(out, dtype=float)
+
     def notch(x, f0, q=30.0, causal=0):
         _chk(f0)
         q = max(float(q), 0.5)
+        if causal:
+            return _prtouch_notch(x, f0, q)
         bw = f0 / q                                  # -3 dB 带宽
         lo = max(f0 - bw / 2.0, 1e-9)
         hi = min(f0 + bw / 2.0, nyq * 0.999)
@@ -500,11 +534,15 @@ def filter_chain(expr):
                 fmin = float(args[2])
             ops.append(("auto", float(nmax), float(fmin)))
         elif name == "baseline":
-            # 均值基线：第一个数字是窗口点数（默认 32）
+            # 均值基线：第一个数字是均值点数（默认 32），可选第二个是滑窗总长
+            # span（固件 64/32 口径写 baseline(x, 32, 64)）
             w = 32
+            sp = None
             if len(args) >= 2 and num.match(args[1]):
                 w = max(2, int(round(float(args[1]))))
-            ops.append(("base", float(w), None))
+            if len(args) >= 3 and num.match(args[2]):
+                sp = max(2, int(round(float(args[2]))))
+            ops.append(("base", float(w), float(sp) if sp else None))
         else:                            # denoise：展开成几级 cancel
             freqs = [float(a) for a in args[1:] if num.match(a)]
             for f0 in (freqs or list(DENOISE_LINES)):

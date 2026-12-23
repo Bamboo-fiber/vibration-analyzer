@@ -31,6 +31,39 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.13 — 2026-12-23 · Auto Notch now reproduces PRTouch's actual trigger chain; legend shrinks with window
+
+`APP_VERSION` 2.6.12 → **2.6.13**. No firmware change.
+
+- **The auto-notch formula now evaluates PRTouch's real algorithm, not just
+  the right stage order.** Two software functions were still approximations
+  of `prtouch_v3_wrapper.py` / `src/prtouch_v3.c`:
+  - `notch(..., 1)` (4th arg `causal=1`) now implements the firmware's causal
+    RBJ biquad: `Q = f0/8`, single-pass direct form with zero initial state,
+    un-clamped float recursion state, output clamped to int16 and rounded —
+    matching `_notch_filter` / `notch_apply`. Previously causal=1 required
+    scipy `lfilter` with steady-state init and no-clamp; without scipy it fell
+    back to zero-phase FFT band-stop (±14 Hz wide), which flattened the impact
+    peak.
+  - `baseline(x, 32, 64)` (new optional 3rd arg `span`) implements the
+    firmware's `pres_tri_check` 64-point sliding window whose baseline is the
+    mean of the **older** 32 samples `x[i-63..i-32]`, current sample minus it.
+    Default `baseline(x, 32)` stays the trailing-32 mean for compatibility.
+  - `_auto_notch_expr` writes
+    `diff(square(baseline(notch(notch(notch(az, f1, Q1, 1), f2, Q2, 1), f3, Q3, 1), 32, 64)))`.
+    `filter_chain` / `_apply_ops` parse the baseline span as the op parameter.
+  - Verification on `速度12_8g_4.5_15_4000/pres_buf.log`: pass rate rises
+    from 743/772 (96.2%, 29 blocks < 4.5) to **770/772 (99.7%)**; only two
+    blocks (point (145,75), runs 23/24) read 4.18/4.25, their logged peak is
+    0.94× the recorded `notch_threshold`, i.e. genuinely just-below-threshold
+    records rather than formula error. `速度14_8g_4.5_15`: 667/668.
+- **Calculate-tab legend font now shrinks with the window.** `_fit_legend`
+  recomputes the legend fontsize from canvas width/height and the longest
+  label on every resize (`_on_canvas_resize` now passes width too), clamped
+  to ≥4.5 pt, so long auto-notch formulas no longer overflow the plot when
+  the window is narrowed.
+- Smoke test `自动频点陷波扫描` expects the 4-arg notch and 3-arg baseline form.
+
 ### 2.6.12 — 2026-12-23 · Auto Notch formula restored to firmware order: notch → baseline → square → diff
 
 `APP_VERSION` 2.6.11 → **2.6.12**. No firmware change.
