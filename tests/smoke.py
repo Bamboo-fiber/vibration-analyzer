@@ -65,6 +65,7 @@ def make_probe_log(path, blocks=3, n_strain=64, n_imu=200):
         out.append("imu_samples_logged: %d" % n_imu)
         out.append("notch_freq_hz: %.3f, %.3f, %.3f" % (
             40.0 + 10.0 * b, 80.0 + 15.0 * b, 120.0 + 5.0 * b))
+        out.append("notch_noise: %d" % (1200 + 300 * b))
         out.append("#" * 18)
         out.append("")
     with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -293,6 +294,12 @@ def main():
         # 4) 不给公式：默认只做陷波，不做差分平方（峰值不会冲到 1e5 量级）
         m4 = formula_metrics(sig, tt, fs, f0=125, q=20)
         assert np.isfinite(m4["snr"]) and m4["snr"] < 5, m4["snr"]
+        # 5) 给了文件噪声（notch_noise）就只拿它当分母，信号仍是后 5% 最大值
+        m5 = formula_metrics(sig, tt, fs, expr="az", axis="az",
+                             noise_fixed=777.0)
+        assert abs(m5["noise"] - 777.0) < 1e-9, m5["noise"]
+        assert abs(m5["peak"] - a[k:].max()) < 1e-9
+        assert abs(m5["snr"] - a[k:].max() / 777.0) < 1e-9
         return "恒等 %.0f / %.0f SNR %.2f" % (m["noise"], m["peak"], m["snr"])
 
     check("统计口径｜公式前95后5", _formula_metrics)
@@ -545,7 +552,8 @@ def main():
         tt = imu[:, 1].astype(float)
         az = imu[:, IMU_COL0 + IMU_CHANNELS.index("az")].astype(float)
         mm = formula_metrics(az, tt, _estimate_fs(tt),
-                             expr="notch(az, 125, 20)", axis="az")
+                             expr="notch(az, 125, 20)", axis="az",
+                             noise_fixed=win.log.block_meta(row["idx"]).get("notch_noise"))
         got = row["m"]["az"]
         assert abs(got["noise"] - mm["noise"]) < 1e-6 * max(1.0, abs(mm["noise"])), (
             got["noise"], mm["noise"])
@@ -606,10 +614,13 @@ def main():
         tt = imu[:, 1].astype(float)
         az = imu[:, IMU_COL0 + IMU_CHANNELS.index("az")].astype(float)
         mm = formula_metrics(az, tt, _estimate_fs(tt),
-                             expr=exprs[1], axis="az")
+                             expr=exprs[1], axis="az",
+                             noise_fixed=win.log.block_meta(row["idx"]).get("notch_noise"))
         got = row["m"]["az"]
         assert abs(got["noise"] - mm["noise"]) < 1e-6 * max(1.0, abs(mm["noise"])), \
             (got["noise"], mm["noise"])
+        # 噪声必须是文件记录的 notch_noise（不是前 95% 算出来的）
+        assert got["noise"] == win.log.block_meta(row["idx"]).get("notch_noise")
         assert abs(got["peak"] - mm["peak"]) < 1e-6 * max(1.0, abs(mm["peak"]))
         ftxt = win.stat_formula.cget("text")
         assert "自动频点陷波" in ftxt and "文件记录" in ftxt, ftxt

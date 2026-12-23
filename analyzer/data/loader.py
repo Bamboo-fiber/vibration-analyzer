@@ -312,6 +312,7 @@ class FolderLog:
                         point=b.get("point"), x=b.get("x"), y=b.get("y"),
                         z=b.get("z"), sample=b.get("sample"),
                         notch_freq_hz=b.get("notch_freq_hz"),
+                        notch_noise=b.get("notch_noise"),
                         path=p, offset=off, end=int(end), fmt=fmt,
                         src=fi, src_name=name,
                         src_idx=i, label=b.get("label")))

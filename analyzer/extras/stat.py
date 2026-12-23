@@ -55,10 +55,12 @@ class StatPageMixin:
           当前测点 —— 只看当前测点的每一次采集，逐次 SNR 柱状图 + 明细表
                       （右下角文本区仍是以前那块单块统计，一字未改）。
 
-        指标口径（2.6.6 起）——只认「计算」页当前的公式：
+        指标口径（2.6.10 起）——只认「计算」页当前的公式 + 文件记录的噪声：
 
             y     = 计算页表达式作用在每块数据上的结果
-            噪声  = max(|y| 的前 100-tail%)    撞击峰 = max(|y| 后 tail%)
+            噪声  = 日志里该块记录的 notch_noise（没有该字段才退回
+                    max(|y| 的前 100-tail%)）
+            撞击峰 = max(|y| 后 tail%)
             SNR   = 撞击峰 / 噪声             通过 = SNR >= 阈值
 
         不再内置 ``movmean(square(diff(notch(x, f0, Q))), smooth)`` 那套
@@ -309,8 +311,9 @@ class StatPageMixin:
         # 「撞击段怎么切」和「大文件抽多少块」两个统计侧参数。
         self.stat_tail_var = tk.StringVar(value=f"{METRIC_DEFAULTS['tail']:g}")
         _entry("尾段 %：", self.stat_tail_var, 5,
-               "窗口最后百分之几算「撞击段」，其余算「噪声段」。\n"
-               "默认 5%：噪声 = 前 95% 的最大值，撞击峰 = 后 5% 的最大值。\n"
+               "窗口最后百分之几算「撞击段」；信号 = 后 5% 的最大值。\n"
+               "噪声直接用日志每块记录的 notch_noise（没有该字段才退回\n"
+               "前 95% 的最大值）。\n"
                "「动态阈值」视图里的峰值也按这个比例取最后这么多点。")
 
         # ---- 「动态阈值」视图的两个参数 ----
@@ -1057,7 +1060,7 @@ class StatPageMixin:
         self._stat_rows = []
         self._stat_key = None
         self._stat_set_prog(f"计算中… 0/{self.log.n_blocks}")
-        self._stat_draw_msg("计算中…\n每块按计算页的公式算一遍，再分前 95% / 后 5%，块多时要几秒")
+        self._stat_draw_msg("计算中…\n每块按计算页的公式算一遍，信号取后 5% 最大值，噪声用文件记录的 notch_noise，块多时要几秒")
         threading.Thread(target=self._stat_worker,
                          args=(self._stat_token, prm, list(self._stat_chans),
                                key),
@@ -1198,14 +1201,15 @@ class StatPageMixin:
                             fidx = np.arange(w[0], w[1])
                             fit_win = (int(w[0]), int(w[1]))
                     fidx_map[ch] = fidx
-                    # 2.6.6 口径：按计算页公式算出 y，前 95% 幅值最大 = 噪声，
-                    # 后 5% 幅值最大 = 信号；不再走能量包络（差分 / 平方 / 滑均）。
+                    # 2.6.10 口径：按计算页公式算出 y，后 5% 幅值最大 = 信号；
+                    # 噪声直接用日志每块记录的 notch_noise（没有才退回前 95% 最大）。
                     m[ch] = formula_metrics(
                         arr, t, fs, expr=bexpr,
                         axis=prm.get("calc_ch") or ch, data=series,
                         tail=prm["tail"], snr_th=prm.get("snr"), filt=filt,
                         chain=prm.get("chain"), notches=prm.get("notches"),
-                        f0=prm["f0"], q=prm["q"], fit_win=fit_win)
+                        f0=prm["f0"], q=prm["q"], fit_win=fit_win,
+                        noise_fixed=blk.get("notch_noise"))
                 # 「动态阈值」视图：每块多算一遍「峰值 ÷ 底噪」的倍率。
                 # 只多一次 base_sub，比能量包络便宜得多；别的视图不算。
                 rto = None
@@ -1591,7 +1595,7 @@ class StatPageMixin:
                    f"{prm['tail']:g}%)")
         else:
             txt = (f"{head}"
-                   f"　　噪声 = max(|y| 前 {100 - prm['tail']:g}%)"
+                   f"　　噪声 = 文件记录的 notch_noise（无则 max(|y| 前 {100 - prm['tail']:g}%)）"
                    f"　　撞击峰 = max(|y| 后 {prm['tail']:g}%)"
                    f"　　SNR = 撞击峰 / 噪声")
         try:
@@ -3643,7 +3647,7 @@ class StatPageMixin:
                                 f"y = notch({ch}, {prm['f0']:g}, "
                                 f"{prm['q']:g})"])
                 w.writerow(["# 噪声",
-                            f"max(|y| 前 {100 - prm['tail']:g}%)"])
+                            f"文件记录的 notch_noise（无则 max(|y| 前 {100 - prm['tail']:g}%)）"])
                 w.writerow(["# 撞击峰", f"max(|y| 后 {prm['tail']:g}%)"])
                 w.writerow(["# SNR", "撞击峰 / 噪声"])
                 w.writerow(["# 通过判据", f"SNR >= {th:g}"])
@@ -3871,7 +3875,8 @@ class StatPageMixin:
             parts.append(
                 '<div class="note">'
                 '逐块按计算页公式算出结果 <code>y</code>；'
-                f'噪声 = max(|y| 前 {100 - prm["tail"]:g}%)　·　'
+                '噪声 = 日志每块记录的 <code>notch_noise</code>'
+                f'（没有该字段才退回 max(|y| 前 {100 - prm["tail"]:g}%)）　·　'
                 f'撞击峰 = max(|y| 后 {prm["tail"]:g}%)　·　SNR = 撞击峰 ÷ 噪声。<br>'
                 '两者都取<b>最大值</b>而不是中位数：采集端是固定阈值实时判触发，'
                 '一次毛刺就会误触，用中位数会把这种风险藏起来。<br>'

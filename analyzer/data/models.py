@@ -18,6 +18,28 @@ __all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTim
 
 
 _PROBE_NOTCH_RE = re.compile(rb"(?m)^notch_freq_hz:[ \t]*([^\r\n]*)")
+_PROBE_NOISE_RE = re.compile(rb"(?m)^notch_noise:[ \t]*([^\r\n]*)")
+
+
+def _parse_notch_noise(raw):
+    """把 ``notch_noise: 47627`` 解析成 float；没有/非法返回 None。
+
+    固件在每个块里记录的噪声底（统计页直接拿它当「噪声」，不再用公式
+    结果前 95% 的最大值代替）。
+    """
+    if isinstance(raw, (bytes, bytearray)):
+        raw = bytes(raw).decode("ascii", "ignore")
+    if isinstance(raw, str):
+        raw = raw.split(",")[0].strip()
+    elif raw is not None:
+        raw = str(raw).strip()
+    else:
+        return None
+    try:
+        v = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return v if (np.isfinite(v) and v > 0) else None
 
 
 def _parse_notch_freqs(raw):
@@ -273,6 +295,8 @@ class ProbeLog:
             # 计算页「自动频点陷波」优先用它，不再自己重扫频谱。
             nm = _PROBE_NOTCH_RE.search(data, s, end)
             notch = _parse_notch_freqs(nm.group(1)) if nm else ()
+            nn = _PROBE_NOISE_RE.search(data, s, end)
+            noise_rec = _parse_notch_noise(nn.group(1)) if nn else None
             self.blocks.append({
                 "point": 0,
                 "point_total": 0,
@@ -286,6 +310,7 @@ class ProbeLog:
                 "offset": s,
                 "end": end,
                 "notch_freq_hz": notch,
+                "notch_noise": noise_rec,
             })
 
         # 这份文件里究竟有哪些通道有数据（有的固件只采 az）。
@@ -485,6 +510,8 @@ class PresbufLog(ProbeLog):
         for i, (s, e) in enumerate(spans):
             nm = _PROBE_NOTCH_RE.search(data, s, e)
             notch = _parse_notch_freqs(nm.group(1)) if nm else ()
+            nn = _PROBE_NOISE_RE.search(data, s, e)
+            noise_rec = _parse_notch_noise(nn.group(1)) if nn else None
             self.blocks.append({
                 "point": 1,
                 "point_total": 1,
@@ -498,6 +525,7 @@ class PresbufLog(ProbeLog):
                 "offset": s,
                 "end": e,
                 "notch_freq_hz": notch,
+                "notch_noise": noise_rec,
             })
             self._by_ps[(1, i + 1)] = i
         self._points = ([{"point": 1, "x": None, "y": None, "count": n}]

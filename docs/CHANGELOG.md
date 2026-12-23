@@ -31,6 +31,24 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.10 — 2026-12-23 · Statistics noise uses the file's recorded `notch_noise`
+
+`APP_VERSION` 2.6.9 → **2.6.10**. No firmware change.
+
+- **Statistics「噪声」 now comes from the log, not from the first 95% of `y`.**
+  Every probe/presbuf block already records `notch_noise: <value>` (the noise
+  floor measured by the firmware). `ProbeLog` / `PresbufLog` parse it into
+  `block_meta(i)["notch_noise"]` (`FolderLog` copies it through), and
+  `_stat_worker` passes it to `formula_metrics(noise_fixed=...)`.
+  Noise = that recorded value; signal (撞击峰) is still `max(|y| over the last
+  tail%)` of the Calculate-tab formula result; `SNR = 信号 / 噪声`.
+  Logs without a `notch_noise` field fall back to the old `max(|y| over the
+  first (100-tail)%)`.
+- Formula footer, CSV and HTML report notes, and the Calculate-tab tooltips now
+  describe the file-recorded noise; smoke tests write `notch_noise` into
+  `make_probe_log` and assert the statistics rows use the file value
+  (plus a direct `noise_fixed` check in `统计口径｜公式前95后5`).
+
 ### 2.6.9 — 2026-12-23 · Auto Notch reads the file's recorded `notch_freq_hz`
 
 `APP_VERSION` 2.6.8 → **2.6.9**. No firmware change.

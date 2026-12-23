@@ -397,13 +397,14 @@ def ratio_metrics(x, head=None, win=None, tail=None):
 def formula_metrics(x, t=None, fs=None, expr=None, axis=None, data=None,
                     tail=None, snr_th=None, cap=None, filt=None,
                     chain=None, notches=None, f0=None, q=None,
-                    fit_win=None, cancels=None):
+                    fit_win=None, cancels=None, noise_fixed=None):
     """单块指标（统计页当前口径）：按「计算」页的公式算出的数据切 95/5。
 
     不再内置 ``movmean(square(diff(xf)))`` 那套能量包络。口径只有一条：
 
         y     = 计算页公式作用在本块数据上的结果
-        噪声  = max(|y| 的前 (100-tail)%)
+        噪声  = 文件记录的 notch_noise（固件写进日志的噪声底）；没有该
+                字段时才退回 max(|y| 的前 (100-tail)%)
         信号  = max(|y| 的后 tail%)          （撞击峰）
         SNR   = 信号 / 噪声                  （通过判据 SNR >= 阈值）
 
@@ -415,6 +416,8 @@ def formula_metrics(x, t=None, fs=None, expr=None, axis=None, data=None,
     data：本块所有通道的数据（跨轴公式用）。
     fit_win：(start, end) —— 对消类函数（cancel / autocancel）的拟合段，
              （计算页「起始点 / 截断点」）。None = 默认前 75%。
+    noise_fixed：文件里该块记录的噪声（如 ``notch_noise``）。给了就用它
+             当分母；None / 非正时退回前 (100-tail)% 的最大值。
     不给 expr 时退回 chain / notches：只做链上的处理（陷波 / 对消 / 均值
     基线），同样不做差分平方 —— 对应「计算页还没设公式」时的默认 notch。
 
@@ -473,16 +476,26 @@ def formula_metrics(x, t=None, fs=None, expr=None, axis=None, data=None,
         return out
     out["filt"] = bool(ok)
 
-    # ---- 2. 前 (100-tail)% 取最大当噪声，后 tail% 取最大当信号 ----
+    # ---- 2. 噪声优先用文件记录的 notch_noise；没有时退回前 95% 最大值 ----
+    # 信号始终取后 tail% 的最大值（撞击峰）。
     # 绝对值 = 幅值：公式结果有正有负（比如直接陷波后的波形），不取绝对值
     # 直接 max 会偏向正半波。
     a = np.abs(y)
     m = int(a.size)
     k = int(round((1.0 - tail / 100.0) * m))
     k = max(1, min(k, m - 1))
-    head = a[:k]
-    head_fin = head[np.isfinite(head)]
-    noise = float(np.max(head_fin)) if head_fin.size else float("nan")
+    noise = float("nan")
+    if noise_fixed is not None:
+        try:
+            nf = float(noise_fixed)
+        except (TypeError, ValueError):
+            nf = float("nan")
+        if np.isfinite(nf) and nf > 0:
+            noise = nf
+    if not np.isfinite(noise):
+        head = a[:k]
+        head_fin = head[np.isfinite(head)]
+        noise = float(np.max(head_fin)) if head_fin.size else float("nan")
     tail_seg = a[k:]
     tail_fin = np.isfinite(tail_seg)
     if tail_fin.any():
