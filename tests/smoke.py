@@ -805,6 +805,21 @@ def main():
         assert rrb[0][0].expr == "square(az)" and rrb[1][0].expr == "abs(diff(az))"
         assert rrb[0][0].curve.size == 32 and rrb[1][0].curve.size == 32
 
+        # 计算页自动频点公式 diff(square(baseline(az, 32, 64)))：baseline 开头
+        # 63 点是 NaN（计算页正常现象，统计按有限点取、图跳过），不能整条判死；
+        # 判据只看末尾 tail 点，窗口里有有限值就插值补齐照常评。
+        spec_nan = CalcFormula(expr="diff(square(baseline(az, 32, 64)))", ch="az")
+        rrn = evaluate_blocks_calc(win.log, spec_nan, 64)
+        assert all(not rc[0].error for rc in rrn), [rc[0].error for rc in rrn]
+        assert all(rc[0].curve.size == 64 and np.all(np.isfinite(rc[0].curve))
+                   for rc in rrn), [rc[0].curve.size for rc in rrn]
+        # 末尾窗口里有限点不足 8 个才判不了（整条结果都是 inf/nan）
+        spec_bad = CalcFormula(expr="az / (idx - idx)", ch="az")
+        rrb2 = evaluate_blocks_calc(win.log, spec_bad, 64)
+        assert "末尾 64 点" in rrb2[0][0].error and "inf/nan" in rrb2[0][0].error, \
+            rrb2[0][0].error
+        assert rrb2[0][0].error and rrb2[0][0].curve.size == 0
+
         # ---- 界面：默认「计算页公式 (同步)」= 计算页当前公式 ----
         nb.select(by_name["计算"])
         root.update()

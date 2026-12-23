@@ -31,6 +31,28 @@ and is not renumbered:
 
 ## Entries
 
+### 2.8.1 — 2026-12-23 · Filter tab: accept `inf/nan` inside Calculate-page formula results (e.g. `baseline` head)
+
+`APP_VERSION` 2.8.0 → **2.8.1**. No firmware change.
+
+- **Fix: Filter tab rejected every block when the Calculate-page formula had
+  NaN at the start.** The 「自动频点陷波」 formula
+  `diff(square(baseline(notch(...), 32, 64)))` leaves its first 63 samples NaN
+  because the 64-sample mean-baseline window is not full yet — normal for the
+  Calculate page, whose statistics take maxima over finite values only. The
+  Filter tab required the whole returned array to be finite and failed the
+  block with 「计算页公式结果里有 63 个 inf/nan」; on
+  `速度10_8g_4.0_10/pres_buf.log` (715 blocks) that made every block 一般 with
+  no curve. `_calc_block_curve` now takes the criterion window (the last N
+  points, default 64) first and requires at least 8 finite points there,
+  filling remaining grid gaps inside the window by linear interpolation.
+  If fewer than 8 finite values remain in the window a specific message is
+  shown (「末尾 N 点里有 … 个 inf/nan，只有 k 个有限值」). Same log after the
+  fix: 715/715 blocks evaluated, 良好 693 (96.9 %) / 一般 21 (2.9 %) /
+  误触发 1 (0.1 %) / 不好 0.
+- `tests/smoke.py`: 「筛选页·计算页公式同步」 additionally covers the
+  leading-NaN `baseline` formula and the all-NaN error message.
+
 ### 2.8.0 — 2026-12-23 · Filter page rebuilt after `Cs1237ImuDataShow_V3.py`; defaults to the Calculate-page formula, report synced
 
 `APP_VERSION` 2.7.0 → **2.8.0**. No firmware change.

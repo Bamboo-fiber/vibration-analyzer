@@ -968,14 +968,25 @@ def _calc_block_curve(src: BlockSource, i: int, expr: str,
     y = np.atleast_1d(np.asarray(val, dtype=float)).ravel()
     if y.size == 0:
         raise JudgeError("计算页公式结果为空序列")
-    if not np.all(np.isfinite(y)):
-        bad = int(np.sum(~np.isfinite(y)))
-        raise JudgeError(
-            "计算页公式结果里有 {} 个 inf/nan（常见原因：开负数平方根、除以零、0 的对数）".format(bad))
     if tail and y.size > int(tail):
-        y = y[-int(tail):]
+        y = y[-int(tail):].astype(float, copy=True)
+    else:
+        y = y.astype(float, copy=True)
     if y.size < 8:
         raise JudgeError("判据曲线只有 %d 点，少于 8 点判不了" % y.size)
+    fin = np.isfinite(y)
+    if not fin.all():
+        # 计算页口径本来就容忍局部 inf/nan：``baseline(…, 32, 64)`` 这类
+        # 均值基线开头凑不满窗口的 63 点是 NaN（公式正常现象），计算页的
+        # 统计按有限点取最大、画图跳过，不当作失败。判据只看末尾 tail 点：
+        # 窗口里有限点够 8 个就把 inf/nan 线性插值补上，不够才判不了。
+        n_fin = int(fin.sum())
+        if n_fin < 8:
+            raise JudgeError(
+                "计算页公式结果末尾 %d 点里有 %d 个 inf/nan，只有 %d 个有限值，判不了"
+                "（常见原因：开负数平方根、除以零、0 的对数）" % (y.size, y.size - n_fin, n_fin))
+        xp = np.flatnonzero(fin).astype(float)
+        y = np.interp(np.arange(y.size, dtype=float), xp, y[fin])
     return np.ascontiguousarray(y, dtype=float)
 
 
