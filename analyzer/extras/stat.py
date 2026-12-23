@@ -599,6 +599,10 @@ class StatPageMixin:
                 prm["chain"] = [(str(k), float(f),
                                  None if p is None else float(p))
                                 for k, f, p in chain]
+            # 自动频点陷波：每个测点一份公式（freq 因坐标而异）。
+            # 给了 by_point 时 worker 按块所属测点挑公式，prm["expr"] 只当兜底/显示。
+            if calc.get("by_point"):
+                prm["by_point"] = dict(calc["by_point"])
         # 起始点 / 截断点：计算页另存了一份 `_calc_range`，
         # 公式认不出来时（_calc_prm 没更新）也照样生效
         rng = getattr(self, "_calc_range", None)
@@ -991,6 +995,18 @@ class StatPageMixin:
     def _stat_key_for(self, prm=None):
         """参数指纹：只有这些变了才需要重算（阈值 / 统计量 / 对齐都不用）。"""
         prm = prm or self._stat_params()
+        bp = prm.get("by_point")
+        if bp:
+            # 按坐标自适应时口径就是「测点 → 公式」这张表本身；
+            # 表达式框跟着当前测点变只是显示，不该让统计反复重算。
+            return (id(self.log), "by_point",
+                    tuple(sorted((str(k), str(v)) for k, v in bp.items())),
+                    prm["tail"], prm["capb"], prm.get("npt", 0),
+                    prm.get("trim", 0), prm.get("cut", 0),
+                    prm.get("metric_win", 0),
+                    bool(prm.get("lines")), prm.get("lines_ch", ""),
+                    prm.get("rhead", RATIO_HEAD),
+                    prm.get("rwin", RATIO_WIN))
         chain = prm.get("chain")
         if chain:
             ops = tuple((str(k), round(float(f), 6),
@@ -1048,6 +1064,8 @@ class StatPageMixin:
             # 「对消频段」视图：每块多跑一遍自动找线（只看一个通道，省时间）
             want_lines = bool(prm.get("lines"))
             lch = prm.get("lines_ch") or ""
+            # 自动频点陷波：测点 -> 该测点自己的公式；没有就用统一 expr
+            expr_map = prm.get("by_point") or {}
 
             # 抽样：一个测点动辄上千块时全算要几分钟，这里按上限等间隔抽。
             # 先丢掉「计算」里取消勾选的测点，上限只作用在剩下的块上。
@@ -1092,6 +1110,7 @@ class StatPageMixin:
                 if token != self._stat_token:
                     return                      # 有更新的任务了，直接退出
                 blk = log.block_meta(i)
+                bexpr = expr_map.get(blk.get("point")) or prm.get("expr")
                 strain, imu = log.load_block(i)
 
                 # 应变片有效性：末端没有离散台阶的整条作废（见 strain_gate）
@@ -1163,7 +1182,7 @@ class StatPageMixin:
                     # 2.6.6 口径：按计算页公式算出 y，前 95% 幅值最大 = 噪声，
                     # 后 5% 幅值最大 = 信号；不再走能量包络（差分 / 平方 / 滑均）。
                     m[ch] = formula_metrics(
-                        arr, t, fs, expr=prm.get("expr"),
+                        arr, t, fs, expr=bexpr,
                         axis=prm.get("calc_ch") or ch, data=series,
                         tail=prm["tail"], snr_th=prm.get("snr"), filt=filt,
                         chain=prm.get("chain"), notches=prm.get("notches"),
@@ -1522,7 +1541,11 @@ class StatPageMixin:
         prm = self._stat_params()
         calc = getattr(self, "_calc_prm", None)
         name = ch.upper() if ch != "raw" else self._strain_name()
-        if calc and calc.get("expr"):
+        bp = (calc or {}).get("by_point") or {}
+        if bp:
+            head = (f"公式（计算页）：自动频点陷波 · 按坐标自适应"
+                    f"（{len(bp)} 个测点各用本测点主峰频点；当前轴 {name}）")
+        elif calc and calc.get("expr"):
             expr = self._stat_expr_for(ch, calc["expr"], calc.get("ch"))
             head = f"公式（计算页）：{expr}"
             if expr != calc["expr"]:
@@ -3573,7 +3596,14 @@ class StatPageMixin:
                 w.writerow(["# 文件", name])
                 w.writerow(["# 通道", ch])
                 calc = getattr(self, "_calc_prm", None)
-                if calc and calc.get("expr"):
+                bp = (calc or {}).get("by_point") or {}
+                if bp:
+                    w.writerow(["# 公式（来自计算页·自动频点陷波）",
+                                f"按坐标自适应：{len(bp)} 个测点，"
+                                f"每个测点用自己的 3 个频点陷波"])
+                    for k in sorted(bp, key=lambda v: (str(type(v)), str(v))):
+                        w.writerow([f"# 测点 {k} 公式", bp[k]])
+                elif calc and calc.get("expr"):
                     w.writerow(["# 公式（来自计算页）", calc["expr"]])
                 else:
                     w.writerow(["# 公式（默认）",
@@ -3764,7 +3794,12 @@ class StatPageMixin:
             scope = getattr(self, "stat_scope_var", None)
             allrec = scope is not None and scope.get() == "全部记录"
             calc = getattr(self, "_calc_prm", None)
-            if calc and calc.get("expr"):
+            bp = (calc or {}).get("by_point") or {}
+            if bp:
+                f_txt = (f"自动频点陷波（按坐标自适应）：{len(bp)} 个测点，"
+                         f"每个测点用自己的 3 个频点陷波")
+                f_src = "计算页「自动频点陷波」按钮"
+            elif calc and calc.get("expr"):
                 f_txt = calc["expr"]
                 f_src = "计算页表达式"
             else:
@@ -4233,6 +4268,16 @@ class StatPageMixin:
 
         old = getattr(self, "_calc_prm", None)
         got.update(rng)                     # 起始点 / 截断点进统计口径
+        # 自动频点陷波：按钮扫描出的「测点 → 公式」表跟着口径一起走。
+        # （每个测点一套频点；表达式框里那行只代表当前测点。）
+        auto = None
+        if cp is not None and hasattr(cp, "get_auto_notch"):
+            try:
+                auto = cp.get_auto_notch()
+            except Exception:               # noqa: BLE001
+                auto = None
+        if auto and auto.get("exprs"):
+            got["by_point"] = dict(auto["exprs"])
         # 先记下参数：统计页是惰性建的，还没建出来时也要把口径存住，
         # 等它建出来（_stat_on_show）直接就用这份，不会退回默认值
         self._calc_prm = got
@@ -4256,6 +4301,13 @@ class StatPageMixin:
         def _sig(p):
             if not p:
                 return None
+            bp = p.get("by_point")
+            if bp:
+                # 按测点自适应：口径就是这张映射表；表达式框/当前测点变了不算改口径
+                return ("by_point",
+                        tuple(sorted((str(k), str(v))
+                                     for k, v in bp.items())),
+                        int(p.get("trim") or 0), int(p.get("cut") or 0))
             expr = p.get("expr") or ""
             chain = p.get("chain")
             if chain:

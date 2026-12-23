@@ -18,20 +18,101 @@ from analyzer.dsp.basic import _ac_rms, _num, _stat_text
 from analyzer.dsp.expr import eval_expr
 from analyzer.dsp.filters import (
     FILTER_KINDS, _filter_expr, _make_cancels, _make_filters, _parse_bands,
-    _signal,
+    _signal, filter_chain,
 )
 from analyzer.dsp.linecancel import (
     AUTO_MAX, AUTO_MIN_RATIO, SCAN_MERGE_HZ, _fit_window, _guard_points,
     auto_lines, cancel_line,
 )
 from analyzer.dsp.spectrum import (
-    _amplitude_spectrum, _estimate_fs, _find_peaks, _peak_share,
+    _amplitude_spectrum, _auto_notch_expr, _auto_notch_freqs, _estimate_fs,
+    _find_peaks, _peak_share,
 )
 from analyzer.dsp.wavelet import WAV_BASES, WAV_KINDS, WAV_NORMS, _cwt_power
 from analyzer.ui.kit import ToolTip, sync_canvas_size
 from analyzer.ui.labels import QUICK_OPS, VAR_DESC
 
-__all__ = ["CalcPanel"]
+__all__ = ["CalcPanel", "_scan_auto_notch"]
+
+AUTO_NOTCH_K = 3            # 每个坐标点扫几个频点
+AUTO_NOTCH_Q = 5.0          # 当前表达式没写 Q 时的默认
+AUTO_NOTCH_WIN = 32         # 当前表达式没写 baseline 窗时的默认
+AUTO_NOTCH_MAX_BLOCKS = 48  # 每个测点最多平均多少块（均匀抽样）
+
+
+def _scan_auto_notch(log, ch="az", k=AUTO_NOTCH_K,
+                     max_blocks=AUTO_NOTCH_MAX_BLOCKS):
+    """按坐标（测点）扫干扰频点：同测点多块幅值谱取平均，再取前 k 个峰。
+
+    一个测点有 20~30 块 650 点数据，单块谱噪声大；逐块算单边幅值谱
+    （去均值 + 汉宁窗，和主峰栏 / 频谱页同一口径）按块平均后再找峰，
+    主峰更稳。块太多时每个测点最多均匀抽 max_blocks 块。
+
+    返回 {point: {"x":.., "y":.., "freqs": [Hz, ...], "n": 实际用的块数}}；
+    没有可用数据的测点不出现在结果里。
+    """
+    if log is None or not getattr(log, "n_blocks", 0):
+        return {}
+    xy = {}
+    for p in (getattr(log, "points", None) or []):
+        xy[p.get("point")] = (p.get("x"), p.get("y"))
+    by_pt = {}
+    for i in range(int(log.n_blocks)):
+        try:
+            pt = log.block_meta(i).get("point")
+        except Exception:                   # noqa: BLE001
+            continue
+        if pt is not None:
+            by_pt.setdefault(pt, []).append(i)
+
+    is_imu_ch = ch in IMU_CHANNELS
+    out = {}
+    for pt, ids in by_pt.items():
+        if max_blocks > 0 and len(ids) > max_blocks:
+            pick = sorted({int(round(j * (len(ids) - 1) / (max_blocks - 1)))
+                           for j in range(max_blocks)})
+            ids = [ids[j] for j in pick]
+        f = None
+        acc = None
+        fs0 = 0.0
+        used = 0
+        for i in ids:
+            try:
+                strain, imu = log.load_block(i)
+            except Exception:               # noqa: BLE001
+                continue
+            if is_imu_ch and len(imu):
+                t = np.asarray(imu[:, 1], dtype=float)
+                x = np.asarray(
+                    imu[:, IMU_COL0 + IMU_CHANNELS.index(ch)], dtype=float)
+            elif len(strain):
+                t = np.asarray(strain[:, 1], dtype=float)
+                x = np.asarray(strain[:, 2], dtype=float)
+            else:
+                continue
+            if x.size < 16:
+                continue
+            fin = np.isfinite(x)
+            if not fin.any():
+                continue
+            if not fin.all():
+                x = np.where(fin, x, float(np.nanmedian(x)))
+            fs = _estimate_fs(t)
+            if not fs:
+                continue
+            ff, amp = _amplitude_spectrum(x, fs, "汉宁", "mean")
+            if f is None:
+                f, acc, fs0, used = ff, amp.astype(float), float(fs), 1
+            elif ff.size == f.size and abs(fs - fs0) <= 0.01 * fs0:
+                acc += amp
+                used += 1
+        if f is None or not used:
+            continue
+        dfm = float(f[1] - f[0]) if f.size > 1 else None
+        freqs = _auto_notch_freqs(f, acc / used, k=k, df=dfm)
+        gx, gy = xy.get(pt, (None, None))
+        out[pt] = {"x": gx, "y": gy, "freqs": freqs, "n": used}
+    return out
 
 
 class CalcPanel(tk.Frame):
@@ -57,6 +138,8 @@ class CalcPanel(tk.Frame):
         self._fs_manual = False     # fs 是不是用户手填的（手填就不自动覆盖）
         self._res = {}              # 表达式 -> 算出来的数组（导出报告用）
         self._plot_job = None       # 表达式改动后的自动重画防抖句柄
+        # 自动频点陷波（按钮扫描结果）：None = 未启用；否则见 _auto_notch_click
+        self._auto_notch = None
         self.axw = None             # 小波尺度图的轴（勾了「尺度图」才有）
         self._cbar_ax = None        # 尺度图的色标轴
         self._wav_cache = None      # (key, 时间轴, 频率轴, dB 矩阵)：重画时复用
@@ -133,6 +216,19 @@ class CalcPanel(tk.Frame):
                 "以及每减掉一根以后基线噪声降到多少。\n"
                 "还能扫前 N 块，看这个频率在一批数据里漂不漂。\n"
                 "不确定该不该用自动模式时，先点这里看一眼。")
+        b_auto = ttk.Button(row, text="自动频点陷波",
+                            command=self._auto_notch_click,
+                            style="GV.TButton")
+        b_auto.pack(side=tk.LEFT, padx=4)
+        ToolTip(b_auto,
+                "按坐标（测点）扫频：同一测点的多块数据平均幅值谱里取最强的\n"
+                "3 个峰，给每个测点各生成一份陷波公式：\n"
+                "    diff(square(baseline(notch(notch(notch(az, f1, Q), f2, Q),\n"
+                "        f3, Q), 窗口)))\n"
+                "Q 与基线窗沿用当前表达式里的写法（没写就 5 / 32）。\n"
+                "扫描通道优先取表达式里引用的轴，否则跟主峰栏当前通道。\n"
+                "表达式框显示当前测点的公式；统计页按每个测点自己的公式算 SNR。\n"
+                "手动改表达式框任意字符（或换文件）就退出自适应。")
 
         # 高级区默认收起：滤波和小波加起来 200 多 px，收起来图能高一倍
         self._adv_on = tk.BooleanVar(value=False)
@@ -1111,6 +1207,7 @@ class CalcPanel(tk.Frame):
         self._plot_job = self.after(250, self.plot)
 
     def plot(self):
+        self._auto_notch_sync()
         env, title = self._get_env()
         if env is None:
             self.ax.clear()
@@ -1780,6 +1877,148 @@ class CalcPanel(tk.Frame):
         env, _title = self._get_env()
         self._refresh_peaks(env)
         self.status_var.set("主峰已刷新")
+
+    # ---------------- 自动频点陷波（按坐标自适应） ----------------
+
+    def _auto_notch_params(self):
+        """Q / 基线窗沿用当前表达式里的写法，没写就用 5 / 32。"""
+        q, win = AUTO_NOTCH_Q, AUTO_NOTCH_WIN
+        try:
+            text = self.expr_text.get("1.0", "end-1c")
+        except tk.TclError:
+            text = ""
+        for ln in text.splitlines():
+            if "notch(" not in ln and "baseline(" not in ln:
+                continue
+            try:
+                _c, ops = filter_chain(ln)
+            except Exception:               # noqa: BLE001
+                ops = None
+            if not ops:
+                continue
+            nq = [float(par) for kind, _v, par in ops
+                  if kind == "notch" and par is not None]
+            nb = [int(round(float(v))) for kind, v, _p in ops
+                  if kind == "base" and v]
+            if nq:
+                q = nq[0]
+            if nb:
+                win = nb[0]
+            break
+        if not (np.isfinite(q) and q > 0):
+            q = AUTO_NOTCH_Q
+        return float(q), max(2, int(win))
+
+    def get_auto_notch(self):
+        """当前生效的「自动频点陷波」状态（统计页同步口径用）。"""
+        st = getattr(self, "_auto_notch", None)
+        if not st:
+            return None
+        if st.get("log_id") != id(getattr(self.viewer, "log", None)):
+            self._auto_notch = None
+            return None
+        return st
+
+    def _auto_notch_sync(self):
+        """切到别的测点时把表达式框换成那个测点的公式；手改则退出自适应。
+
+        浏览不同测点（阈块/跳转）只是换公式文本，统计口径（by_point）
+        没变，`_calc_to_stat` 看指纹相同不会重算；用户在框里改了任意
+        字符（或撤销、换文件）就退出自适应，统计回到单一公式口径。
+        """
+        st = self._auto_notch
+        if not st:
+            return
+        if st.get("log_id") != id(getattr(self.viewer, "log", None)):
+            self._auto_notch = None
+            return
+        try:
+            blk = self.viewer.current_block_meta() or {}
+        except Exception:                   # noqa: BLE001
+            blk = {}
+        exprs = st.get("exprs") or {}
+        target = exprs.get(blk.get("point"))
+        if not target:
+            return
+        try:
+            txt = self.expr_text.get("1.0", "end-1c").strip()
+        except tk.TclError:
+            return
+        if txt == target:
+            return
+        if txt in set(exprs.values()):
+            self._set_expr_text([target])   # 还是自动公式，只是别的测点
+            return
+        self._auto_notch = None             # 用户改过表达式 → 退出
+
+    def _auto_notch_click(self):
+        """「自动频点陷波」按钮：按坐标扫 3 个频点，生成按测点自适应公式。"""
+        log = getattr(self.viewer, "log", None)
+        env, _title = self._get_env()
+        if env is None or log is None or not getattr(log, "n_blocks", 0):
+            self.status_var.set("没有可用数据，请先在主窗口打开文件")
+            return
+        # 扫描通道：优先用当前表达式里引用的轴（公式是 az 就扫 az），
+        # 表达式里没认出来再跟主峰栏当前通道
+        ch = ""
+        try:
+            used = self._expr_channel_vars()
+        except Exception:                   # noqa: BLE001
+            used = set()
+        if used:
+            cands = [c for c in self.viewer.calc_vars() if c in used]
+            ch = cands[0] if cands else sorted(used)[0]
+        if not ch:
+            ch = self._peak_channel(env) or "az"
+        q, win = self._auto_notch_params()
+        try:
+            self.configure(cursor="watch")
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+        try:
+            res = _scan_auto_notch(log, ch, k=AUTO_NOTCH_K)
+        except Exception as e:              # noqa: BLE001
+            messagebox.showerror("自动频点陷波", f"扫描频点失败：\n{e}",
+                                 parent=self)
+            res = None
+        try:
+            self.configure(cursor="")
+        except tk.TclError:
+            pass
+        if res is None:
+            return
+        if not res:
+            self.status_var.set("没扫到可用的测点数据，自动频点陷波未生效")
+            return
+        exprs = {pt: _auto_notch_expr(ch, d["freqs"], q=q, win=win)
+                 for pt, d in res.items()}
+        try:
+            blk = self.viewer.current_block_meta() or {}
+        except Exception:                   # noqa: BLE001
+            blk = {}
+        pt = blk.get("point")
+        cur = exprs.get(pt) or next(iter(exprs.values()))
+        self._auto_notch = {
+            "ch": ch, "q": q, "win": win, "k": AUTO_NOTCH_K,
+            "freqs": {p: list(d["freqs"]) for p, d in res.items()},
+            "exprs": exprs,
+            "xy": {p: (d.get("x"), d.get("y")) for p, d in res.items()},
+            "log_id": id(log),
+        }
+        self._snapshot()
+        self._set_expr_text([cur])
+        self.plot()
+        info = res.get(pt) or {}
+        gx, gy = info.get("x"), info.get("y")
+        where = ("(%.0f,%.0f)" % (gx, gy)) \
+            if (gx is not None and gy is not None) else ""
+        fqs = " / ".join("%.2f" % v for v in (info.get("freqs") or []))
+        fqs = (fqs + " Hz") if fqs else "未找到明显峰"
+        self.status_var.set(
+            f"自动频点陷波：{len(res)} 个测点 × 最多 {AUTO_NOTCH_K} 个频点"
+            f"（{ch}，Q={q:g}，基线 {win} 点）；当前测点 {pt}{where}：{fqs}；"
+            "统计页已按各测点自己的公式同步")
 
     def _peak_channels(self, env=None):
         """主峰栏能选的通道：本文件实有的 IMU 轴；没有就单通道 raw。"""

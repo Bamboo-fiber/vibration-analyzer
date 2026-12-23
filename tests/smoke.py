@@ -300,6 +300,60 @@ def main():
     check("先 base 后 notch", lambda: cb[0] == "az"
           and [o[0] for o in cb[1]] == ["base", "notch"])
 
+    def _auto_notch_scan():
+        """自动频点陷波：按测点扫 3 个最强峰，各点生成自己的陷波公式。"""
+        from analyzer.config import IMU_COL0, IMU_CHANNELS
+        from analyzer.dsp.spectrum import (_amplitude_spectrum,
+                                           _auto_notch_expr,
+                                           _auto_notch_freqs)
+        from analyzer.extras.calc import _scan_auto_notch
+        fs, n = 1000.0, 650
+        tt = np.arange(n) / fs
+        x1 = (100.0 * np.sin(2 * np.pi * 40.0 * tt)
+              + 60.0 * np.sin(2 * np.pi * 80.0 * tt)
+              + 30.0 * np.sin(2 * np.pi * 120.0 * tt))
+        x2 = (100.0 * np.sin(2 * np.pi * 60.0 * tt)
+              + 60.0 * np.sin(2 * np.pi * 100.0 * tt)
+              + 30.0 * np.sin(2 * np.pi * 140.0 * tt))
+        f, amp = _amplitude_spectrum(x1, fs, "汉宁", "mean")
+        fr = _auto_notch_freqs(f, amp, k=3)
+        assert len(fr) == 3, fr
+        for got, want in zip(fr, (40.0, 80.0, 120.0)):
+            assert abs(got - want) < 2.1, fr
+
+        class _StubLog:
+            n_blocks = 4
+            points = [{"point": 1, "x": 5.0, "y": 5.0},
+                      {"point": 2, "x": 40.0, "y": 5.0}]
+            meta = [dict(point=1), dict(point=1),
+                    dict(point=2), dict(point=2)]
+            def block_meta(self, i):
+                return self.meta[i]
+            def load_block(self, i):
+                xx = x1 if self.meta[i]["point"] == 1 else x2
+                imu = np.zeros((n, 8))
+                imu[:, 1] = tt
+                imu[:, IMU_COL0 + IMU_CHANNELS.index("az")] = xx
+                return np.zeros((0, 3)), imu
+
+        res = _scan_auto_notch(_StubLog(), "az", k=3)
+        assert set(res) == {1, 2}, res.keys()
+        assert len(res[1]["freqs"]) == 3, res[1]["freqs"]
+        assert abs(res[2]["freqs"][0] - 60.0) < 2.1, res[2]["freqs"]
+        e1 = _auto_notch_expr("az", res[1]["freqs"])
+        e2 = _auto_notch_expr("az", res[2]["freqs"])
+        assert e1 != e2, (e1, e2)
+        assert e1.startswith("diff(square(baseline(notch(") \
+            and e1.endswith(", 32)))"), e1
+        c, ops = filter_chain(e1)
+        assert c == "az" and [o[0] for o in ops] == \
+            ["notch", "notch", "notch", "base"], ops
+        return "测点1 %s / 测点2 %s" % (
+            ["%.1f" % v for v in res[1]["freqs"]],
+            ["%.1f" % v for v in res[2]["freqs"]])
+
+    check("自动频点陷波扫描", _auto_notch_scan)
+
     print("[3b] 双 IMU 流解析")
     import struct
     from analyzer.imu.protocol import (imu_parse_stream, IMU_USB_MAGIC,
@@ -495,6 +549,76 @@ def main():
             got["noise"], got["peak"], got["snr"])
 
     check("统计按计算页公式重算", _stat_formula_sync)
+
+    def _auto_notch_gui():
+        """自动频点陷波按钮：按测点生成公式，统计按各测点公式重算。"""
+        from analyzer.config import IMU_CHANNELS, IMU_COL0
+        from analyzer.dsp.metrics import formula_metrics
+        from analyzer.dsp.spectrum import _estimate_fs
+        by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}
+        nb.select(by_name["计算"])
+        root.update()
+        cp = win.calc_panel
+        cp.expr_text.delete("1.0", "end")
+        cp.expr_text.insert("1.0", "diff(square(baseline(notch(az, 50, 5), 32)))")
+        cp.plot()
+        root.update()
+        cp._auto_notch_click()
+        root.update()
+        st = cp._auto_notch
+        assert st and st.get("log_id") == id(win.log), "没扫出自动频点"
+        exprs = st["exprs"]
+        assert len(exprs) >= 2, exprs
+        cur_pt = win.current_block_meta().get("point")
+        assert cp.expr_text.get("1.0", "end-1c").strip() == exprs[cur_pt], \
+            cp.expr_text.get("1.0", "end")
+        assert win._calc_prm.get("by_point") == exprs, "by_point 没同步"
+        # 切到另一个测点的块：表达式框跟着换成那个测点的公式，状态还在
+        other = next(p for p in exprs if p != cur_pt)
+        idx_other = next(i for i in range(win.log.n_blocks)
+                         if win.log.block_meta(i).get("point") == other)
+        win.cur_idx = idx_other
+        cp.plot()
+        root.update()
+        assert cp._auto_notch is not None, "切测点不该退出自适应"
+        assert cp.expr_text.get("1.0", "end-1c").strip() == exprs[other]
+        # 统计页：每块按自己测点的公式算
+        nb.select(by_name["统计"])
+        root.update()
+        win._stat_go(force=True)
+        t0 = time.time()
+        while getattr(win, "_stat_busy", False) and time.time() - t0 < 30:
+            root.update()
+            time.sleep(0.02)
+        assert not win._stat_busy and win._stat_rows, "统计没算完"
+        row = next((r for r in win._stat_rows if r["point"] == other), None)
+        assert row is not None
+        _s, imu = win.log.load_block(row["idx"])
+        tt = imu[:, 1].astype(float)
+        az = imu[:, IMU_COL0 + IMU_CHANNELS.index("az")].astype(float)
+        mm = formula_metrics(az, tt, _estimate_fs(tt),
+                             expr=exprs[other], axis="az")
+        got = row["m"]["az"]
+        assert abs(got["noise"] - mm["noise"]) < 1e-6 * max(1.0, abs(mm["noise"])), \
+            (got["noise"], mm["noise"])
+        assert abs(got["peak"] - mm["peak"]) < 1e-6 * max(1.0, abs(mm["peak"]))
+        assert "自动频点陷波" in win.stat_formula.cget("text")
+        # 手动改表达式框 → 退出自适应，by_point 清掉
+        win.cur_idx = 0
+        cp.expr_text.delete("1.0", "end")
+        cp.expr_text.insert("1.0", "notch(az, 50, 5)")
+        cp.plot()
+        root.update()
+        assert cp._auto_notch is None, "手改表达式应退出自适应"
+        assert not (win._calc_prm or {}).get("by_point")
+        t0 = time.time()                   # 退回单一公式口径后的重算也等它跑完
+        while getattr(win, "_stat_busy", False) and time.time() - t0 < 30:
+            root.update()
+            time.sleep(0.02)
+        assert not win._stat_busy
+        return "测点 %s 公式 %s" % (other, exprs[other][:44] + "…")
+
+    check("自动频点陷波（按测点）", _auto_notch_gui)
 
     def _spec_bands():
         """频谱页：框选不改 N/df，只多出色带标出选中段频段。"""

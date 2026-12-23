@@ -31,6 +31,39 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.7 — 2026-12-23 · 「自动频点陷波」: per-coordinate notch frequencies for statistics
+
+`APP_VERSION` 2.6.6 → **2.6.7**. No firmware change.
+
+- **New Calculate-tab toolbar button「自动频点陷波」.** Scans the opened log per
+  coordinate (point): every block's single-sided amplitude spectrum (mean removed, Hann
+  window, same as the peak list / Spectrum tab) is averaged within that point, the 3
+  strongest peaks are taken (`_find_peaks` rules, ≥ 3 bins apart) and each point gets
+  its own formula
+  `diff(square(baseline(notch(notch(notch(az, f1, Q), f2, Q), f3, Q), win)))`.
+  Q and the baseline window are inherited from the current expression (defaults 5 / 32);
+  the scan channel is the axis referenced by the current expression (fallback: the Peak
+  side-bar channel).
+- **Per-point formula map drives Statistics.** `_calc_prm["by_point"]` carries
+  `{point: formula}`; `_stat_worker` evaluates each block with the formula of its own
+  point (fallback to the single expression), so the point-grouped SNR / pass-rate uses
+  each coordinate's own notch frequencies. The statistics fingerprint keys on this map,
+  so merely switching to another point (the expression box follows that point's formula)
+  does not recompute.
+- **Expression box shows the current point's formula.** Browsing to a block of another
+  point swaps the text to that point's formula; editing the box by hand (or undo / reset /
+  opening another file) leaves the adaptive mode and returns to the single-formula
+  definition. Statistics footer, CSV and HTML report state that the per-point adaptive
+  mode is in effect (CSV lists every point's formula).
+- New DSP helpers `_auto_notch_freqs` / `_auto_notch_expr` (`analyzer/dsp/spectrum.py`)
+  and `_scan_auto_notch` (`analyzer/extras/calc.py`), each point averages at most 48
+  uniformly sampled blocks.
+- Smoke tests: `自动频点陷波扫描` (synthetic two-point log → 3 peaks each, formulas differ,
+  filter_chain parses the 3-notch + baseline chain) and `自动频点陷波（按测点）`
+  (button generates per-point formulas, statistics numbers match manual
+  `formula_metrics` with the point's own formula, switching points keeps adaptive mode,
+  manual edit clears it).
+
 ### 2.6.6 — 2026-12-21 · SNR follows the Calculate-tab formula (no diff/square envelope)
 
 `APP_VERSION` 2.6.5 → **2.6.6**. No firmware change.

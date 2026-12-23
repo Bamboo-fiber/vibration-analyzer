@@ -7,7 +7,7 @@
 import numpy as np
 
 
-__all__ = ["_SPEC_WINDOWS", "FS_MODE_TOL", "_flat_top", "_get_window", "_detrend", "_fs_interval_mode", "_estimate_fs", "_amplitude_spectrum", "_welch_psd", "_stft", "_find_peaks", "_peak_share", "_segment_bands"]
+__all__ = ["_SPEC_WINDOWS", "FS_MODE_TOL", "_flat_top", "_get_window", "_detrend", "_fs_interval_mode", "_estimate_fs", "_amplitude_spectrum", "_welch_psd", "_stft", "_find_peaks", "_peak_share", "_segment_bands", "_auto_notch_freqs", "_auto_notch_expr"]
 
 
 def _flat_top(n):
@@ -229,6 +229,39 @@ def _peak_share(f, pw, j, df):
     m = np.abs(f - f0) <= hw
     tot = float(pw.sum()) or 1.0
     return float(pw[m].sum()) / tot * 100.0
+
+
+def _auto_notch_freqs(f, amp, k=3, df=None):
+    """自动频点陷波：从（平均）幅值谱里取最强的 k 个峰，返回频率（Hz）。
+
+    和主峰栏同一套找峰规则（`_find_peaks`）：局部极大、按幅值排序、
+    相邻峰至少隔 3 个分辨率单元。取不到的（谱太平）就给几个算几个。
+    """
+    f = np.asarray(f, dtype=float)
+    amp = np.asarray(amp, dtype=float)
+    if f.size < 3 or amp.size != f.size:
+        return []
+    dfm = df or max(float(f[1] - f[0]) if f.size > 1 else 1.0, 1e-9)
+    out = []
+    for j in _find_peaks(f, amp, k=int(k), df=dfm):
+        fr = float(f[j])
+        if np.isfinite(fr) and fr > 0:
+            out.append(round(fr, 4))
+    return out
+
+
+def _auto_notch_expr(ch, freqs, q=5.0, win=32):
+    """按频点表拼「基线 + 多级陷波 + 差分平方」的统计口径：
+
+        diff(square(baseline(notch(notch(notch(az, f1, Q), f2, Q), f3, Q), win)))
+
+    和计算页「自动频点陷波」按钮写进表达式框的完全一样；统计页按测点
+    各用一份。freqs 可以是空表（该测点没有明显峰 → 只做基线）。
+    """
+    inner = str(ch)
+    for fq in (freqs or []):
+        inner = "notch(%s, %.4f, %g)" % (inner, float(fq), float(q))
+    return "diff(square(baseline(%s, %d)))" % (inner, int(win))
 
 
 def _segment_bands(x, fs, n_full, win_name, detrend_mode, rel=0.1,
