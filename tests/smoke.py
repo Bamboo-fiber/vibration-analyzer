@@ -632,6 +632,14 @@ def main():
         assert abs(got["peak"] - mm["peak"]) < 1e-6 * max(1.0, abs(mm["peak"]))
         ftxt = win.stat_formula.cget("text")
         assert "自动频点陷波" in ftxt and "文件记录" in ftxt, ftxt
+        # 状态丢了（同一个文件重新打开 → 日志对象换了）也要能按文件频点重建，
+        # 继续按块算，而不是悄悄退回「所有块共用这一条公式」
+        cp._auto_notch["log_key"] = ("/other/file.log", 999)
+        cp._auto_notch["log_id"] = 1
+        assert cp.get_auto_notch() is not None, "状态失效后应按表达式框重建"
+        assert set(cp._auto_notch["exprs"]) == {0, 1, 2}
+        assert win._stat_params().get("by_block") == cp._auto_notch["exprs"], \
+            "统计口径没恢复到按块"
         # 手动改表达式框 → 退出自适应，by_block 清掉
         win.cur_idx = 0
         cp.expr_text.delete("1.0", "end")
@@ -640,11 +648,15 @@ def main():
         root.update()
         assert cp._auto_notch is None, "手改表达式应退出自适应"
         assert not (win._calc_prm or {}).get("by_block")
+        assert not (win._stat_params() or {}).get("by_block")
         t0 = time.time()                   # 退回单一公式口径后的重算也等它跑完
         while getattr(win, "_stat_busy", False) and time.time() - t0 < 30:
             root.update()
             time.sleep(0.02)
         assert not win._stat_busy
+        # 退回单一公式时公式栏必须明说，不能让成功率悄悄掉几格
+        assert "⚠" in win.stat_formula.cget("text"), \
+            win.stat_formula.cget("text")
         return "块 2 公式 %s" % (exprs[1][:44] + "…")
 
     check("自动频点陷波（文件频点）", _auto_notch_gui)

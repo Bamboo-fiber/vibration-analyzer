@@ -176,6 +176,7 @@ class CalcPanel(tk.Frame):
         self._plot_job = None       # 表达式改动后的自动重画防抖句柄
         # 自动频点陷波（按钮扫描结果）：None = 未启用；否则见 _auto_notch_click
         self._auto_notch = None
+        self._auto_notch_revive_miss = None   # 重建失败缓存：(log_key, 表达式原文)
         self.axw = None             # 小波尺度图的轴（勾了「尺度图」才有）
         self._cbar_ax = None        # 尺度图的色标轴
         self._wav_cache = None      # (key, 时间轴, 频率轴, dB 矩阵)：重画时复用
@@ -1971,15 +1972,94 @@ class CalcPanel(tk.Frame):
             break
         return float(bw), max(2, int(win))
 
+    def _auto_notch_log_key(self, log=None):
+        """日志身份：路径 + 块数。
+
+        原来只比 ``id(log)``：同一个文件重新打开（对象换了一个）就被当成
+        「换文件」把按块频点表清掉，而表达式框里还留着那条自动公式 ——
+        统计页于是悄悄退回「所有块共用这一条公式」，成功率看着掉几格却
+        没有任何提示（12-23 用户截图里 97%/94% 那几格就是这么来的）。
+        """
+        if log is None:
+            log = getattr(self.viewer, "log", None)
+        if log is None:
+            return None
+        try:
+            n = int(getattr(log, "n_blocks", 0) or 0)
+        except Exception:                   # noqa: BLE001
+            n = 0
+        ident = (getattr(log, "path", None) or getattr(log, "folder", None)
+                 or "")
+        return (str(ident), n)
+
+    def _auto_notch_revive(self):
+        """状态丢了但表达式框里还留着某块的自动公式 → 按文件频点把表重建回来。
+
+        只有表达式框原文**逐字等于**某块按文件记录的频点生成的自动公式时才
+        重建；用户手改过的公式一个字符对不上就照旧按单一公式算，不会被硬拽
+        回按块口径。
+        """
+        log = getattr(self.viewer, "log", None)
+        key = self._auto_notch_log_key(log)
+        if log is None or key is None or not key[1]:
+            return None
+        try:
+            txt = self.expr_text.get("1.0", "end-1c").strip()
+        except tk.TclError:
+            return None
+        if "notch(" not in txt or "baseline(" not in txt:
+            return None
+        if getattr(self, "_auto_notch_revive_miss", None) == (key, txt):
+            return None                    # 刚试过，不对就别每次绘图都重试
+        rec = _recorded_notch_freqs(log)
+        if not rec:
+            self._auto_notch_revive_miss = (key, txt)
+            return None
+        try:
+            ch, _ops = filter_chain(txt)
+        except Exception:                   # noqa: BLE001
+            ch = ""
+        if not ch:
+            self._auto_notch_revive_miss = (key, txt)
+            return None
+        bw, win = self._auto_notch_params()
+        expr_cache = {}
+        exprs = {}
+        freqs = {}
+        hit = False
+        for i in range(int(getattr(log, "n_blocks", 0) or 0)):
+            fqs = rec.get(i) or []
+            k = tuple(fqs)
+            e = expr_cache.get(k)
+            if e is None:
+                e = _auto_notch_expr(ch, fqs, bw=bw, win=win)
+                expr_cache[k] = e
+            exprs[i] = e
+            if fqs:
+                freqs[i] = list(fqs)
+            if e == txt:
+                hit = True
+        if not hit:
+            self._auto_notch_revive_miss = (key, txt)
+            return None
+        self._auto_notch = {"ch": ch, "bw": bw, "win": win,
+                            "k": AUTO_NOTCH_K, "src": "file",
+                            "freqs": freqs, "exprs": exprs,
+                            "log_id": id(log), "log_key": key}
+        self._auto_notch_revive_miss = None
+        return self._auto_notch
+
     def get_auto_notch(self):
         """当前生效的「自动频点陷波」状态（统计页同步口径用）。"""
         st = getattr(self, "_auto_notch", None)
-        if not st:
-            return None
-        if st.get("log_id") != id(getattr(self.viewer, "log", None)):
-            self._auto_notch = None
-            return None
-        return st
+        key = self._auto_notch_log_key()
+        if st and key is not None and st.get("log_key") == key:
+            return st
+        if st and st.get("log_key") is None \
+                and st.get("log_id") == id(getattr(self.viewer, "log", None)):
+            return st                        # 老状态（没存 log_key）按 id 兜底
+        self._auto_notch = None              # 真的换文件了
+        return self._auto_notch_revive()
 
     def _auto_notch_sync(self):
         """切到别的测点/轮次时把表达式框换成那一块用的公式；手改则退出自适应。
@@ -1990,8 +2070,11 @@ class CalcPanel(tk.Frame):
         """
         st = self._auto_notch
         if not st:
-            return
-        if st.get("log_id") != id(getattr(self.viewer, "log", None)):
+            st = self._auto_notch_revive()
+            if not st:
+                return
+        key = self._auto_notch_log_key()
+        if key is not None and st.get("log_key") not in (None, key):
             self._auto_notch = None
             return
         exprs = st.get("exprs") or {}
@@ -2069,7 +2152,7 @@ class CalcPanel(tk.Frame):
             self._auto_notch = {
                 "ch": ch, "bw": bw, "win": win, "k": AUTO_NOTCH_K,
                 "src": "file", "freqs": freqs, "exprs": exprs,
-                "log_id": id(log),
+                "log_id": id(log), "log_key": self._auto_notch_log_key(log),
             }
             self._snapshot()
             self._set_expr_text([cur])
@@ -2122,7 +2205,7 @@ class CalcPanel(tk.Frame):
             "freqs": {p: list(d["freqs"]) for p, d in res.items()},
             "exprs": exprs,
             "xy": {p: (d.get("x"), d.get("y")) for p, d in res.items()},
-            "log_id": id(log),
+            "log_id": id(log), "log_key": self._auto_notch_log_key(log),
         }
         self._snapshot()
         self._set_expr_text([cur])

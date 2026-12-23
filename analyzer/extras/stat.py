@@ -611,6 +611,21 @@ class StatPageMixin:
                 prm["by_block"] = dict(calc["by_block"])
             if calc.get("by_point"):
                 prm["by_point"] = dict(calc["by_point"])
+        # 兜底：计算页那份状态丢了（同一个文件重新打开等）时这里再问一次 ——
+        # 表达式框里还留着自动公式就能按文件频点重建，继续按块算，
+        # 而不是悄悄退回「所有块共用这一条公式」。
+        if not (prm.get("by_block") or prm.get("by_point")):
+            cp = getattr(self, "calc_panel", None)
+            if cp is not None and hasattr(cp, "get_auto_notch"):
+                try:
+                    auto = cp.get_auto_notch()
+                except Exception:           # noqa: BLE001
+                    auto = None
+                if auto and auto.get("exprs"):
+                    if auto.get("src") == "file":
+                        prm["by_block"] = dict(auto["exprs"])
+                    else:
+                        prm["by_point"] = dict(auto["exprs"])
         # 起始点 / 截断点：计算页另存了一份 `_calc_range`，
         # 公式认不出来时（_calc_prm 没更新）也照样生效
         rng = getattr(self, "_calc_range", None)
@@ -1597,6 +1612,28 @@ class StatPageMixin:
             return expr
 
 
+    def _log_has_block_notch(self):
+        """日志里是不是记着固件每块扫出的频点（notch_freq_hz）。
+
+        只抽查开头几十块 —— 有这个字段就说明「按块取频点」才是本该用的口径，
+        统计页若退成单一公式必须说出来，不能让成功率悄悄掉几格。
+        """
+        log = getattr(self, "log", None)
+        if log is None:
+            return False
+        try:
+            n = int(getattr(log, "n_blocks", 0) or 0)
+        except Exception:                   # noqa: BLE001
+            return False
+        for i in range(min(n, 64)):
+            try:
+                blk = log.block_meta(i)
+            except Exception:               # noqa: BLE001
+                continue
+            if isinstance(blk, dict) and blk.get("notch_freq_hz"):
+                return True
+        return False
+
     def _stat_formula_text(self, ch):
         """灰色那行：直接显示**计算页**的公式（统计页不自己拼、也不让改）。
 
@@ -1613,8 +1650,8 @@ class StatPageMixin:
         prm = self._stat_params()
         calc = getattr(self, "_calc_prm", None)
         name = ch.upper() if ch != "raw" else self._strain_name()
-        bb = (calc or {}).get("by_block") or {}
-        bp = (calc or {}).get("by_point") or {}
+        bb = prm.get("by_block") or (calc or {}).get("by_block") or {}
+        bp = prm.get("by_point") or (calc or {}).get("by_point") or {}
         if bb:
             head = (f"公式（计算页）：自动频点陷波 · 按块用文件记录的 3 个频点"
                     f"（{len(bb)} 块 / {len(set(bb.values()))} 种公式；当前轴 {name}）")
@@ -1626,9 +1663,15 @@ class StatPageMixin:
             head = f"公式（计算页）：{expr}"
             if expr != calc["expr"]:
                 head += f"（轴 → {name}）"
+            if self._log_has_block_notch():
+                head += ("　⚠ 所有块共用这一条公式 —— 文件里每块都记了 3 个频点，"
+                         "点计算页「自动频点陷波」恢复按块口径")
         else:
             head = (f"公式（计算页）：还没设 → 暂用默认 "
                     f"notch({name}, {prm['f0']:g}, {prm['q']:g})")
+            if self._log_has_block_notch():
+                head += ("　⚠ 文件里每块都记了 3 个频点，"
+                         "点计算页「自动频点陷波」按块算")
         # 这一段**只放公式原文 + 判据解释**（10-31 用户要求）：多级陷波时
         # 不要再追加「［实际陷波 …］」之类的注脚，公式长什么样就写什么样，
         # 后面固定跟「噪声 / 撞击峰 / SNR」三句说明。
@@ -3672,8 +3715,11 @@ class StatPageMixin:
                 w.writerow(["# 文件", name])
                 w.writerow(["# 通道", ch])
                 calc = getattr(self, "_calc_prm", None)
-                bb = (calc or {}).get("by_block") or {}
-                bp = (calc or {}).get("by_point") or {}
+                _prm_csv = self._stat_params()
+                bb = (_prm_csv.get("by_block")
+                      or (calc or {}).get("by_block") or {})
+                bp = (_prm_csv.get("by_point")
+                      or (calc or {}).get("by_point") or {})
                 if bb:
                     cnt = {}
                     for v in bb.values():
@@ -3691,6 +3737,11 @@ class StatPageMixin:
                         w.writerow([f"# 测点 {k} 公式", bp[k]])
                 elif calc and calc.get("expr"):
                     w.writerow(["# 公式（来自计算页）", calc["expr"]])
+                    if self._log_has_block_notch():
+                        w.writerow(["# 注意",
+                                    "所有块共用这一条公式；文件每块都记录了 "
+                                    "notch_freq_hz，点计算页「自动频点陷波」"
+                                    "恢复按块口径"])
                 else:
                     w.writerow(["# 公式（默认）",
                                 f"y = notch({ch}, {prm['f0']:g}, "

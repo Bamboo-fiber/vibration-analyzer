@@ -31,6 +31,36 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.14 — 2026-12-23 · Per-block notch table no longer silently degrades to one shared formula
+
+`APP_VERSION` 2.6.13 → **2.6.14**. No firmware change.
+
+- **Root cause of the "97% / 94% / 96%" cells in the success-rate heat map.**
+  The numbers in the user's screenshot match, cell for cell, the run where
+  **all 772 blocks share block 0's three frequencies** (760/772) instead of
+  each block using its own recorded `notch_freq_hz` (770/772). It was not a
+  baseline-mean problem: with per-block frequencies the firmware 64/32
+  baseline gives 770/772, and swapping in the trailing-32 mean only moves it
+  to 752/772 — a different failure pattern entirely.
+- `get_auto_notch()` identified the log by `id(log)`, so re-opening the same
+  file (new object) was treated as "different file": the block→formula table
+  was dropped while the expression box still held an auto formula, and the
+  statistics page quietly fell back to one shared formula. The state is now
+  keyed by `(path, n_blocks)` and `_auto_notch_revive()` rebuilds the table
+  from the file's `notch_freq_hz` whenever the expression box still contains,
+  character for character, one of the generated auto formulas. Hand-edited
+  expressions are never dragged back to per-block mode.
+- `_stat_params()` asks the calculate panel once more when no table is
+  present, so the statistics page recovers per-block mode on its own.
+- The statistics formula bar (and the CSV header) now say so explicitly when
+  the file records per-block frequencies but a single formula is in use:
+  "⚠ 所有块共用这一条公式 —— 文件里每块都记了 3 个频点，点计算页「自动频点陷波」恢复按块口径".
+- Verified on `速度12_8g_4.5_15_4000/pres_buf.log`: 770/772 both on the normal
+  path and after the state is invalidated; manual edit still falls back to a
+  single formula and shows the warning.
+- Smoke test `自动频点陷波（文件频点）` covers revive-after-state-loss and the
+  warning.
+
 ### 2.6.13 — 2026-12-23 · Auto Notch now reproduces PRTouch's actual trigger chain; legend shrinks with window
 
 `APP_VERSION` 2.6.12 → **2.6.13**. No firmware change.
