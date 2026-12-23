@@ -263,3 +263,219 @@ class ToolTip:
                 pass
             self.tip = None
 
+
+
+def _px(value):
+    """pack 的 padx/pady 值 → 整数像素（兼容单值 / 二元组 / 字符串）。"""
+    if value is None:
+        return 0
+    if isinstance(value, (tuple, list)):
+        return _px(value[0]) if value else 0
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        try:
+            return int(float(str(value).split()[-1]))
+        except Exception:   # noqa: BLE001
+            return 0
+
+
+def _pad_pair(value):
+    if isinstance(value, (tuple, list)):
+        if not value:
+            return 0, 0
+        if len(value) == 1:
+            return _px(value[0]), _px(value[0])
+        return _px(value[0]), _px(value[1])
+    return _px(value), _px(value)
+
+
+def _frame_pads(frame):
+    """ttk.Frame 的 padding → (left, top, right, bottom)。
+
+    ttk 的 height 只管内容区，必须自己把上下 padding 加回去，
+    否则带 padding 的行（如设备配置页）会被切掉底下一截。
+    """
+    try:
+        pad = frame.cget("padding")
+    except tk.TclError:
+        return 0, 0, 0, 0
+    if pad is None or pad == "":
+        return 0, 0, 0, 0
+    if isinstance(pad, str):
+        nums = [_px(x) for x in pad.split()]
+    elif isinstance(pad, (tuple, list)):
+        nums = [_px(x) for x in pad]
+    else:
+        nums = [_px(pad)]
+    if not nums:
+        return 0, 0, 0, 0
+    if len(nums) == 1:
+        return nums[0], nums[0], nums[0], nums[0]
+    if len(nums) == 2:
+        return nums[0], nums[1], nums[0], nums[1]
+    if len(nums) == 3:
+        return nums[0], nums[1], nums[2], nums[1]
+    return nums[0], nums[1], nums[2], nums[3]
+
+
+def flowify(frame, vgap=2):
+    """把工具栏里原本 ``pack(side=LEFT)`` 的一行改成放不下就自动换行。
+
+    用法：一行控件全部 pack 完之后调一次 ``flowify(row)``，返回原 frame。
+    原理：接管这行现有的 pack 子控件（``pack_forget`` 后改用 ``place``），
+    按 frame 当前宽度从左往右排；下一个控件放不下就另起一行，frame 高度
+    按行数自动长高。原来 ``expand=True`` 的输入框/下拉框占满本行剩余宽度。
+
+    窗口缩放时自动重排，所以窄窗口下按钮不会被挤出可视区或丢掉。
+    """
+    try:
+        slaves = list(frame.pack_slaves())
+    except tk.TclError:
+        return frame
+    if not slaves:
+        return frame
+
+    items = []
+    for w in slaves:
+        try:
+            info = w.pack_info()
+        except tk.TclError:
+            continue
+        padx = _pad_pair(info.get("padx", 0))
+        pady = _pad_pair(info.get("pady", 0))
+        fill = str(info.get("fill", "none")).lower()
+        try:
+            expand = bool(int(info.get("expand", 0)))
+        except (TypeError, ValueError):
+            expand = False
+        is_sep = False
+        try:
+            is_sep = (isinstance(w, ttk.Separator)
+                      and str(w.cget("orient")).lower() == "vertical")
+        except Exception:   # noqa: BLE001
+            pass
+        vfill = is_sep or ("y" in fill)
+        items.append((w, padx, pady, expand, vfill))
+        w.pack_forget()
+
+    # 高度由我们按行数算，不能让 pack 按当前 place 子控件反推（place 不参与
+    # propagate，但显式关掉更稳：窗口变窄时高度要能长高，不能被旧值卡住）。
+    frame.pack_propagate(False)
+    pad_l, pad_t, pad_r, pad_b = _frame_pads(frame)
+    state = {"job": None, "busy": False}
+
+    def _schedule():
+        if state["busy"]:
+            return
+        job = state["job"]
+        if job is not None:
+            try:
+                frame.after_cancel(job)
+            except Exception:   # noqa: BLE001
+                pass
+            state["job"] = None
+        try:
+            state["job"] = frame.after_idle(_relayout)
+        except tk.TclError:
+            pass
+
+    def _relayout():
+        state["job"] = None
+        if state["busy"]:
+            return
+        state["busy"] = True
+        try:
+            if not frame.winfo_exists():
+                return
+            avail = frame.winfo_width() - pad_l - pad_r
+            if frame.winfo_width() <= 1:
+                par = frame.master
+                pw = par.winfo_width() if par is not None else 1
+                avail = max(1, pw - 16) if pw > 1 else 600
+            avail = max(1, avail)
+
+            rows, cur, curw = [], [], 0
+            for it in items:
+                w = it[0]
+                try:
+                    if not w.winfo_exists():
+                        continue
+                    rw = w.winfo_reqwidth() + it[1][0] + it[1][1]
+                except tk.TclError:
+                    continue
+                if cur and curw + rw > avail:
+                    rows.append((cur, curw))
+                    cur, curw = [], 0
+                cur.append(it)
+                curw += rw
+            if cur:
+                rows.append((cur, curw))
+
+            y = 0
+            for ri, (row, basew) in enumerate(rows):
+                try:
+                    rowh = max(it[0].winfo_reqheight() + it[2][0] + it[2][1]
+                               for it in row)
+                except tk.TclError:
+                    continue
+                exps = [it for it in row if it[3]]
+                extra = max(0, avail - basew) // len(exps) if exps else 0
+                x = 0
+                for (w, (pl, pr), (pt, pb), expand, vfill) in row:
+                    try:
+                        reqw = w.winfo_reqwidth()
+                        reqh = w.winfo_reqheight()
+                    except tk.TclError:
+                        continue
+                    ww = reqw + extra if expand else reqw
+                    px = x + pl
+                    args = {"x": int(px),
+                            "y": int(y + pt)}
+                    if expand:
+                        args["width"] = max(reqw, int(min(
+                            ww, max(reqw, avail - px - pr))))
+                        args["y"] = int(y + pt + max(
+                            0, (rowh - pt - pb - reqh) // 2))
+                    elif vfill:
+                        args["y"] = int(y + pt)
+                        args["height"] = max(reqh, int(rowh - pt - pb))
+                    else:
+                        args["y"] = int(y + pt + max(
+                            0, (rowh - pt - pb - reqh) // 2))
+                    try:
+                        w.place(**args)
+                    except tk.TclError:
+                        pass
+                    x += ww + pl + pr
+                y += rowh + (vgap if ri < len(rows) - 1 else 0)
+
+            # ttk.Frame 的 height 是内容高度：上下 padding 要另加
+            total = max(1, int(y))
+            want_h = total + pad_t + pad_b
+            try:
+                cur_h = int(frame.cget("height") or 0)
+            except (tk.TclError, ValueError):
+                cur_h = 0
+            if cur_h != want_h:
+                try:
+                    frame.configure(height=want_h)
+                except tk.TclError:
+                    pass
+        except Exception:   # noqa: BLE001
+            pass
+        finally:
+            state["busy"] = False
+
+    frame._flow_state = state
+    frame._flow_items = items
+    frame._flow_refresh = _schedule
+    frame.bind("<Configure>", lambda _e: _schedule(), add="+")
+    # 子控件自己变大（比如标签文字改了、下拉候选变长）也要重新分行
+    for it in items:
+        try:
+            it[0].bind("<Configure>", lambda _e: _schedule(), add="+")
+        except tk.TclError:
+            pass
+    _schedule()
+    return frame

@@ -27,7 +27,7 @@ from analyzer.extras.knee import KneePanel
 from analyzer.extras.live import ImuLivePanel
 from analyzer.extras.mesh import MeshPanel
 from analyzer.extras.spectrum import SpectrumPanel
-from analyzer.ui.kit import ToolTip, fit_geometry, setup_ttk_style
+from analyzer.ui.kit import ToolTip, fit_geometry, flowify, setup_ttk_style
 from analyzer.ui.labels import VIEW_ITEMS, VIEW_LABEL
 from analyzer.ui.pointdrop import PointDrop
 
@@ -210,6 +210,9 @@ class ShellMixin:
                 "滚轮上下滚 / ←→ / ◀▶ 依次看完这个点的每一次，\n"
                 "翻到最后一条才进下一个测点。\n"
                 "按住 Ctrl 再滚轮，一次跳 10 条。")
+        # 窄窗口工具栏自动换行，按钮不会被挤掉
+        flowify(row1)
+        flowify(row2)
 
 
     @staticmethod
@@ -710,6 +713,7 @@ class ShellMixin:
         self.view_hint = ttk.Label(bar, text="", style="GVInfo.TLabel",
                                    anchor="e")
         self.view_hint.pack(side=tk.RIGHT, padx=8)
+        flowify(bar)
 
         self._build_lim_row(parent)
 
@@ -781,6 +785,7 @@ class ShellMixin:
                                   foreground="#777777",
                                   font=(UI_FONT, 9))
         self._lim_hint.pack(side=tk.LEFT, padx=(10, 0))
+        flowify(row)
 
 
     # ---- Y 范围的作用目标（下拉框） ----

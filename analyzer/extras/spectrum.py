@@ -18,7 +18,7 @@ from analyzer.dsp.spectrum import (
     _amplitude_spectrum, _estimate_fs, _find_peaks, _peak_share,
     _segment_bands, _stft, _welch_psd,
 )
-from analyzer.ui.kit import ToolTip, sync_canvas_size
+from analyzer.ui.kit import ToolTip, flowify, sync_canvas_size
 
 __all__ = ["SpectrumPanel"]
 
@@ -131,6 +131,7 @@ class SpectrumPanel(tk.Frame):
                   font=(UI_FONT, 9)).pack(side=tk.LEFT)
         self._chan_box = tk.Frame(row, background=BAR_BG)
         self._chan_box.pack(side=tk.LEFT)
+        flowify(row)
 
         # ---- 第 2 行：参数 ----
         row2 = tk.Frame(bar, background=BAR_BG)
@@ -192,6 +193,8 @@ class SpectrumPanel(tk.Frame):
                 "段越长 → 频率分辨率越细，但平均次数少、噪声底不平。\n"
                 "自动：取不超过数据一半的最大 2 的幂。")
 
+        flowify(row2)
+
         # ---- 第 3 行：标注 / 动作 ----
         row3 = tk.Frame(bar, background=BAR_BG)
         row3.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(2, 2))
@@ -242,6 +245,7 @@ class SpectrumPanel(tk.Frame):
                  background=BAR_BG, foreground="#333",
                  font=(UI_FONT, 9), padx=8).pack(
             side=tk.RIGHT, fill=tk.Y, padx=(0, 4))
+        flowify(row3)
 
     def _build_body(self):
         area = tk.Frame(self, bg="#ffffff")

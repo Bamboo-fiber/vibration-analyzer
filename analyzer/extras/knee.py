@@ -16,7 +16,7 @@ from analyzer.ui import mpl as _mpl
 from analyzer.config import BAR_BG, UI_FONT
 from analyzer.dsp.expr import eval_expr
 from analyzer.dsp.knee import KNEE_DEFAULTS, knee_pipeline
-from analyzer.ui.kit import ToolTip
+from analyzer.ui.kit import ToolTip, flowify
 
 __all__ = ["KneePanel"]
 
@@ -70,6 +70,7 @@ class KneePanel(tk.Frame):
                    style="GV.TButton").pack(side=tk.LEFT, padx=4)
         ttk.Button(row, text="导出结果 CSV", command=self.export_csv,
                    style="GV.TButton").pack(side=tk.LEFT, padx=4)
+        flowify(row)
 
         # ---- 参数 ----
         pbox = tk.LabelFrame(
@@ -151,6 +152,8 @@ class KneePanel(tk.Frame):
                     "曲线里有非正值（关掉平方、或者 H 滤波后过零）时对数是画不出来的，\n"
                     "这时会自动退回线性轴并在状态栏提示。")
 
+        flowify(row2)
+
         row3 = tk.Frame(pbox, background=BAR_BG)
         row3.pack(side=tk.TOP, fill=tk.X, pady=(0, 3))
         tk.Label(row3, text="数据源：「计算」页的",
@@ -177,6 +180,7 @@ class KneePanel(tk.Frame):
         tk.Label(row3, text="点（64 = 固件 PRES_BUF_LEN）", background=BAR_BG,
                  foreground="#777777",
                  font=(UI_FONT, 8)).pack(side=tk.LEFT)
+        flowify(row3)
 
         self.status_var = tk.StringVar(value="")
         tk.Label(bar, textvariable=self.status_var, anchor="w",

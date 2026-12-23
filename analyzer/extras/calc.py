@@ -29,7 +29,7 @@ from analyzer.dsp.spectrum import (
     _find_peaks, _peak_share,
 )
 from analyzer.dsp.wavelet import WAV_BASES, WAV_KINDS, WAV_NORMS, _cwt_power
-from analyzer.ui.kit import ToolTip, sync_canvas_size
+from analyzer.ui.kit import ToolTip, flowify, sync_canvas_size
 from analyzer.ui.labels import QUICK_GROUPS, QUICK_OPS, VAR_DESC
 
 __all__ = ["CalcPanel", "_scan_auto_notch"]
@@ -255,6 +255,7 @@ class CalcPanel(tk.Frame):
         ToolTip(cb_adv,
                 "勾上展开「轴噪声滤波」和「小波」两块，收起时只剩一行。\n"
                 "默认收起是为了把高度让给波形图 —— 两块加起来要 200 多 px。")
+        flowify(row)        # 窄窗口自动换行，右边按钮不再被挤出界
 
         # ---- 变量 + 快速运算（合到一个框里：少一层标题行）----
         tools = tk.LabelFrame(
@@ -271,6 +272,7 @@ class CalcPanel(tk.Frame):
         self._var_btns = []
         self._var_names = []
         self._build_var_buttons()
+        flowify(var_row)
 
         ops = tk.Frame(tools, background=BAR_BG)
         ops.pack(side=tk.TOP, fill=tk.X, pady=(2, 3))
@@ -329,10 +331,15 @@ class CalcPanel(tk.Frame):
                     # 「自动频点陷波」6 个字要宽一点，其余统一 10 个字宽
                     _add_btn(ops_row, lbl,
                              12 if len(lbl) > 5 else 10)
+            flowify(ops_row)    # 宽度不够按组自动折行，按钮不丢
         # 兜底：QUICK_OPS 里新增了但没归进 QUICK_GROUPS 的按钮，别丢
-        for lbl, _tpl, _desc in QUICK_OPS:
-            if lbl not in used:
-                _add_btn(ops, lbl, 12 if len(lbl) > 5 else 10)
+        left_lbls = [lbl for lbl, _tpl, _desc in QUICK_OPS if lbl not in used]
+        if left_lbls:
+            ops_row = tk.Frame(ops, background=BAR_BG)
+            ops_row.pack(side=tk.TOP, fill=tk.X)
+            for lbl in left_lbls:
+                _add_btn(ops_row, lbl, 12 if len(lbl) > 5 else 10)
+            flowify(ops_row)
 
         # ---- 高级区容器（轴噪声滤波 + 小波），默认不显示 ----
         self._adv = tk.Frame(bar, background=BAR_BG)
@@ -444,6 +451,7 @@ class CalcPanel(tk.Frame):
         b_del.pack(side=tk.LEFT, padx=(6, 2))
         ttk.Button(r3, text="清空链", width=7, style="GV.TButton",
                    command=self._chain_clear).pack(side=tk.LEFT, padx=2)
+        flowify(r3)
 
         # 主峰表已挪到右侧独立栏（见 _build_peak_side）：原来塞在这里只有
         # 3 行高、18 字符宽，五个峰看不全，也没法按通道切。
@@ -563,7 +571,9 @@ class CalcPanel(tk.Frame):
                 "要比幅值大小就用硬阈值，要看干净波形就用软阈值。")
         ttk.Button(wav, text="小波降噪", width=9, style="GV.TButton",
                    command=self._apply_wdenoise).pack(side=tk.LEFT, padx=(8, 2))
+        flowify(wav)
 
+        flowify(r2)         # 滤波参数行：窄窗口换行
         # 说明压成一行，详细内容放到表达式框的悬停提示里（原来三行太占高度）
         hint = tk.Label(
             bar, anchor="w", justify="left",

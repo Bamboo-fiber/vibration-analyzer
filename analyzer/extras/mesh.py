@@ -13,7 +13,7 @@ from analyzer.ui import mpl as _mpl
 
 from analyzer.config import BAR_BG, UI_FONT
 from analyzer.dsp.mesh import mesh_fit, mesh_formula_text
-from analyzer.ui.kit import ToolTip
+from analyzer.ui.kit import ToolTip, flowify
 
 __all__ = ["MeshPanel"]
 
@@ -85,6 +85,7 @@ class MeshPanel(tk.Frame):
         ToolTip(cb,
                 "勾上：2 阶是 1, u, v, u², uv, v² 六项（固件口径）。\n"
                 "去掉：不要 u·v、u²·v 这类交叉项，2 阶只剩 5 项。")
+        flowify(r1)
 
         self.meas_var = tk.BooleanVar(value=True)
 

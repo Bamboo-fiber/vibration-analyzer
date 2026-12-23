@@ -18,7 +18,7 @@ from analyzer.dsp.bst import (
     BST_OK_COLORS, BST_OK_RANGE, BST_OK_STD, BST_SAMPLES_PER_POINT, _BST_KV_RE,
     _BST_SEQ_RE, _BST_SKIP, _bst_fmt, _bst_xy,
 )
-from analyzer.ui.kit import ToolTip
+from analyzer.ui.kit import ToolTip, flowify
 
 __all__ = ["BstPanel"]
 
@@ -122,6 +122,7 @@ class BstPanel(tk.Frame):
                    style="GV.TButton").pack(side=tk.RIGHT, padx=(2, 8), pady=6)
         ttk.Button(bar, text="导出 CSV", command=self.export_csv,
                    style="GV.TButton").pack(side=tk.RIGHT, padx=(4, 2), pady=6)
+        flowify(bar)
 
         # 表格先占底部分配空间，图再吃剩下的，窗口变矮时图先让位。
         # 高度写死：不写死的话 pack 会按 Treeview 的请求高度算，最后一行

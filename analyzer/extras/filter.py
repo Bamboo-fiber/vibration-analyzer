@@ -61,7 +61,7 @@ from analyzer.dsp.judge import (
     evaluate_blocks_calc,
     expr_axes,
 )
-from analyzer.ui.kit import ToolTip
+from analyzer.ui.kit import ToolTip, flowify
 
 __all__ = ["FilterPanel"]
 
@@ -276,6 +276,7 @@ class FilterPanel(tk.Frame):
             "每个块只取末尾 N 个点作为判据曲线窗口（默认 64，与参考脚本一致）。")
         self.tail_sp.pack(side=tk.LEFT, padx=(3, 1))
         tk.Label(r1, text="点", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        flowify(r1)
 
         # ---- 第二行：良好 / 差 / 单调比 / 阈值一 ----
         r2 = tk.Frame(bar, background=BAR_BG)
@@ -331,6 +332,8 @@ class FilterPanel(tk.Frame):
                 "「误触发」统计超过阈值一的区间（默认「全波形」：存在超过 5 个超过阈值的值）。\n"
                 "可选：拐点到末尾整段 / 全波形 / 末尾固定 N 点。")
 
+        flowify(r2)
+
         # ---- 第三行：阈值二 / 末尾 N 点 / 回退开关 / 重新扫描 ----
         r3 = tk.Frame(bar, background=BAR_BG)
         r3.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6))
@@ -385,6 +388,7 @@ class FilterPanel(tk.Frame):
                                      command=lambda: self.scan(force=True))
         self.rescan_btn.pack(side=tk.RIGHT)
         ToolTip(self.rescan_btn, "重新读一遍文件并按当前公式 / 参数重算。")
+        flowify(r3)
 
         # ---- 主体：左图 / 右表 ----
         body = tk.Frame(self, bg="#ffffff")

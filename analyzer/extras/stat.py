@@ -33,7 +33,7 @@ from analyzer.dsp.strain import (
 from analyzer.ui.format import (
     REPORT_CSS, _agg, _esc, _fig_png, _fmt, _fmt_sig, _fnum, _html_table,
 )
-from analyzer.ui.kit import ToolTip
+from analyzer.ui.kit import ToolTip, flowify
 from analyzer.ui.labels import POINT_PARAMS, STAT_VIEWS
 
 
@@ -267,6 +267,7 @@ class StatPageMixin:
         ttk.Button(r1, text="重算", width=6, style="GV.TButton",
                    command=lambda: self._stat_go(force=True)).pack(
             side=tk.LEFT, padx=(12, 2))
+        flowify(r1)         # 窄窗口工具栏自动折行，按钮不丢
 
         # ---------- 第 2 行：SNR 阈值 + 指标参数 ----------
         r2 = tk.Frame(bar, background=BAR_BG)
@@ -375,6 +376,8 @@ class StatPageMixin:
             _e.bind("<Return>", lambda ev: self._stat_go(force=True))
             ToolTip(_e, _tip)
 
+        flowify(self.stat_ratio_bar)   # 动态阈值那一行：折行
+
         self.stat_capb_var = tk.StringVar(value=str(METRIC_DEFAULTS["capb"]))
         _entry("每点最多块：", self.stat_capb_var, 4,
                "一个测点最多算多少块（0 = 全部算完）。\n"
@@ -434,6 +437,8 @@ class StatPageMixin:
                 "什么时候要调：换了一种探头 / 换了放大倍数，跳变绝对值\n"
                 "整体变大或变小；或者某批数据被误判成失效。先看「数值」视图\n"
                 "里那批点的跳变，再把下限放到中间。")
+
+        flowify(r2)         # 阈值 / 判据参数行自动折行
 
         # （原来这里还有一行「陷波 X Hz / Q / 平滑 ← 计算页」的小字。
         #  第三行的「公式（计算页）」已经把整条表达式原样印出来了，

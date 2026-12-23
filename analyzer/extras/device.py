@@ -14,6 +14,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from analyzer.config import APP_VERSION, MIN_FW_VERSION
+from analyzer.ui.kit import flowify
 from analyzer.imu.device import (
     IMU_ODR_STEPS, IMU_PROJECT_DEFAULT, ImuSdkConfig, imu_usbipd, imu_usbipd_busid,
 )
@@ -57,9 +58,36 @@ class ImuDevicePanel(tk.Frame):
         ttk.Button(top, text="读取配置", command=self._load_config).pack(side=tk.LEFT)
         ttk.Button(top, text="打开目录", command=self._open_project).pack(
             side=tk.LEFT, padx=4)
+        flowify(top)
 
-        wrap = ttk.Frame(self, padding=10)
-        wrap.pack(fill=tk.BOTH, expand=True)
+        # 内容区可纵向滚动：窄窗口表单会自动改成单列，高度超出时拖右侧滚动条
+        outer = ttk.Frame(self)
+        outer.pack(fill=tk.BOTH, expand=True)
+        cv = tk.Canvas(outer, highlightthickness=0, bg="#f5f5f5")
+        vsb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=vsb.set)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        cv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        wrap = ttk.Frame(cv, padding=10)
+        _win = cv.create_window((0, 0), window=wrap, anchor="nw")
+
+        def _sync_scroll(_e=None):
+            try:
+                cv.configure(scrollregion=(0, 0, wrap.winfo_reqwidth(),
+                                           wrap.winfo_reqheight()))
+                cv.itemconfigure(_win, width=cv.winfo_width())
+            except tk.TclError:
+                pass
+
+        def _on_wheel(event):
+            try:
+                cv.yview_scroll(int(-event.delta / 120), "units")
+            except tk.TclError:
+                pass
+            return "break"
+
+        cv.bind("<MouseWheel>", _on_wheel)
+        wrap.bind("<Configure>", _sync_scroll, add="+")
 
         box0 = ttk.LabelFrame(
             wrap, text=" 在线配置（免烧写：改完立即生效并存入设备 NVS） ", padding=10)
@@ -80,6 +108,7 @@ class ImuDevicePanel(tk.Frame):
         self.lbl_dev.pack(side=tk.LEFT, padx=12)
         self.lbl_fw = ttk.Label(r0, text="", foreground="#666")
         self.lbl_fw.pack(side=tk.LEFT, padx=6)
+        flowify(r0)
 
         r1 = ttk.Frame(box0)
         r1.pack(fill=tk.X, pady=(8, 0))
@@ -100,6 +129,7 @@ class ImuDevicePanel(tk.Frame):
         self.btn_push_all = ttk.Button(r1, text="下发到设备（免烧写）",
                                        command=self._push_all)
         self.btn_push_all.pack(side=tk.LEFT)
+        flowify(r1)
 
         self.lbl_live = ttk.Label(box0, text="", foreground="#1a6b2f")
         self.lbl_live.pack(anchor="w", pady=(6, 0))
@@ -150,8 +180,8 @@ class ImuDevicePanel(tk.Frame):
                                pady=(4, 0))
         ttk.Label(box2, text="填好后点左上角「在线配置」的「下发到设备（免烧写）」，"
                              "采样率/量程和 Wi-Fi 一起下发；回读值自动填回表单。",
-                  foreground="#666").grid(row=7, column=0, columnspan=3,
-                                          sticky="w", pady=(8, 0))
+                  foreground="#666", wraplength=400, justify="left").grid(
+            row=7, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         box3 = ttk.LabelFrame(wrap, text=" USB 与本地存储 ", padding=10)
         box3.grid(row=2, column=0, sticky="nsew", padx=(0, 10))
@@ -191,9 +221,41 @@ class ImuDevicePanel(tk.Frame):
                                insertbackground="#d6deeb", font=("Consolas", 9),
                                wrap="none")
         self.log_txt.pack(fill=tk.BOTH, expand=True, pady=(6, 0))
-        wrap.columnconfigure(0, weight=1)
-        wrap.columnconfigure(1, weight=1)
-        wrap.rowconfigure(3, weight=1)
+        # 宽窗口两列并排；窄窗口自动叠成单列并靠滚动条纵向滚动
+        _boxes = (box0, box1, box2, box3, box4, box5)
+        _wide_pos = ((0, 0, 2, 0, 0), (1, 0, 1, 0, 10), (1, 1, 1, 0, 0),
+                     (2, 0, 1, 0, 10), (2, 1, 1, 0, 0), (3, 0, 2, 0, 0))
+
+        def _layout_boxes(_e=None):
+            try:
+                if not self.winfo_exists():
+                    return
+                cw = cv.winfo_width()
+            except tk.TclError:
+                return
+            narrow = cw < 900
+            for bx in _boxes:
+                try:
+                    bx.grid_forget()
+                except tk.TclError:
+                    pass
+            if narrow:
+                for r, bx in enumerate(_boxes):
+                    bx.grid(row=r, column=0, columnspan=1, sticky="nsew",
+                            padx=0, pady=(0, 8))
+            else:
+                for bx, (r, c, sp, pl, pr) in zip(_boxes, _wide_pos):
+                    bx.grid(row=r, column=c, columnspan=sp, sticky="nsew",
+                            padx=(pl, pr), pady=(0, 8))
+            wrap.columnconfigure(0, weight=1)
+            wrap.columnconfigure(1, weight=0 if narrow else 1)
+            for r in range(len(_boxes)):
+                wrap.rowconfigure(r, weight=1 if (not narrow and r == 3) else 0)
+            _sync_scroll()
+
+        cv.bind("<Configure>", lambda e: _layout_boxes(), add="+")
+        wrap.bind("<Configure>", lambda e: _sync_scroll(), add="+")
+        _layout_boxes()
 
     # ---------------- 在线配置（免烧写） ----------------
 
