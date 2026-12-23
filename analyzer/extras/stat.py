@@ -3870,7 +3870,8 @@ class StatPageMixin:
           计算 → 表达式曲线 + 数值摘要
           频谱 → 幅值谱 / Welch / 时频图 + 主峰表
           偏移 → 明细 + 统计摘要 + 各点达标判定 + 探点热点图
-          波形 / 数据表 / 拐点 / 时间 / 网床 / 筛选 → 该页的图 + 表格（通用抓取）
+          筛选 → 判据公式（默认 = 计算页公式）+ 四类统计 + 逐块结果 + 曲线图
+          波形 / 数据表 / 拐点 / 时间 / 网床 → 该页的图 + 表格（通用抓取）
         图片走 base64 内嵌，报告是一个 .html 单文件，可以直接发出去。
         '''
         if self.log is None:
@@ -4199,6 +4200,92 @@ class StatPageMixin:
                              + ("（原始）" if it.get("fallback") else ""))
                             if enough else "样本不足"])
                     parts.append(_html_table(qheads, qbody))
+        elif page_key == "filter":
+            # ---------- 5 筛选（波形评价） ----------
+            # 口径和筛选页当前显示完全一致：默认就是「计算」页的公式；
+            # 改过计算页公式后回来导出，report_data() 会先按新公式重扫再取数。
+            try:
+                if getattr(self, "filter_panel", None) is None:
+                    self._ensure_filter()
+                fp = getattr(self, "filter_panel", None)
+                if fp is not None:
+                    fp.on_show()
+            except Exception:                      # noqa: BLE001
+                fp = getattr(self, "filter_panel", None)
+            parts.append("<h2>5　筛选 · 波形评价</h2>")
+            fdat = fp.report_data() if fp is not None else None
+            if not fdat or not fdat.get("n"):
+                why = ((fdat or {}).get("note")
+                       or "这份日志没有可评价的 IMU 通道，或「计算」页公式不可用。")
+                parts.append(
+                    f'<div class="note">「筛选」页还没有评价结果：{_esc(why)}'
+                    '　先在「计算」页写好公式并让它出图，再回「筛选」页查看 / 重新扫描。</div>')
+            else:
+                n = int(fdat["n"])
+                cls = fdat["classes"]
+                by = {c["label"]: c for c in cls}
+                parts.append(
+                    f'<p class="meta">判据曲线来源：{_esc(fdat["src"])}　·　'
+                    f'共 {n} 块参与评价　·　判据曲线公式：</p>')
+                parts.append(f'<div class="formula">{_esc(fdat["formula"] or "—")}</div>')
+                if fdat.get("auto_note"):
+                    parts.append(
+                        f'<div class="note">{_esc(fdat["auto_note"])}：每块按自己的公式求值，'
+                        '和统计页「自动频点陷波」同一口径。</div>')
+                if fdat.get("n_err"):
+                    parts.append(
+                        f'<div class="note">共 {int(fdat["n_err"])} 块的判据曲线算不出来'
+                        '（原因见逐块结果表「说明」列；请到「计算」页检查公式）。</div>')
+                kpi = [("评价块数", str(n))]
+                for c in cls:
+                    kpi.append((c["label"], f'{c["n"]}（{c["pct"]:.1f}%）'))
+                parts.append('<div class="kpi">' + "".join(
+                    f"<div><span>{_esc(k)}</span><b>{_esc(v)}</b></div>"
+                    for k, v in kpi) + "</div>")
+                try:
+                    fig = fdat.get("fig")
+                    if fig is not None:
+                        parts.append(f'<img src="data:image/png;base64,'
+                                     f'{_fig_png(fig, 115)}">')
+                        parts.append(
+                            f'<p class="meta">上图：当前选中第 {fdat["selected"]} 块的判据曲线'
+                            '（拐点 / 峰值 / 拐点前后拟合段 / 拐角标注）与拐角分布直方图、'
+                            '各块拐角散点（按类别着色）。</p>')
+                except Exception:                  # noqa: BLE001
+                    pass
+                body = []
+                for c in cls:
+                    body.append([
+                        c["label"], c["n"], f'{c["pct"]:.1f}%',
+                        (f'{c["angle"]:.1f}°' if "angle" in c else "—"),
+                        (_fmt(c.get("peak"), 0) if "peak" in c else "—"),
+                    ])
+                parts.append("<h3>分类统计</h3>")
+                parts.append(_html_table(
+                    ["类别", "个数", "占比", "拐角中位", "峰值中位"], body))
+                if fdat.get("used") and len(fdat["used"]) > 1:
+                    parts.append("<h3>回退选用（逐块实际采纳哪一路）</h3>")
+                    parts.append(_html_table(["通道 / 路", "块数", "占比"], fdat["used"]))
+                parts.append("<h3>判据参数</h3>")
+                parts.append(_html_table(["参数", "取值"], fdat["params"], left_cols=1))
+                bad = fdat.get("bad") or []
+                if bad:
+                    parts.append(f"<h3>误触发 / 不好清单（{len(bad)} 块）</h3>")
+                    show = bad[:60]
+                    parts.append(_html_table(
+                        ["类别", "#", "测点", "次", "拐角", "通道"], show))
+                    if len(bad) > len(show):
+                        parts.append('<div class="note">清单只列前 60 块，'
+                                     '完整明细请到「筛选」页点「导出 CSV」。</div>')
+                rows = fdat["rows"]
+                show = rows[:60]
+                parts.append(f"<h3>逐块结果（共 {n} 块，列前 {len(show)} 行）</h3>")
+                parts.append(_html_table(
+                    ["#", "测点", "次", "类别", "通道", "表达式", "拐角°",
+                     "单调比", "峰值", "说明"], show, left_cols=1))
+                if n > len(show):
+                    parts.append('<div class="note">只列前 60 行；完整逐块结果请到'
+                                 '「筛选」页点「导出 CSV」。</div>')
         else:
 
             # 其它页：抓该页的 figure + Treeview 表格
@@ -4250,7 +4337,7 @@ class StatPageMixin:
             f"<title>{_esc(name)} 波形统计报告</title>"
             f"<style>{REPORT_CSS}</style></head><body><div class=\"wrap\">"
             + "\n".join(parts)
-            + "<footer>波形分析工具　·　"
+            + "<footer>波形分析器　·　作者：周晓伟　·　"
             + time.strftime("%Y-%m-%d %H:%M:%S")
             + "　·　图片已内嵌，单文件可直接转发</footer>"
             "</div></body></html>")

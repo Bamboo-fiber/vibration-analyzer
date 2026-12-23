@@ -31,6 +31,61 @@ and is not renumbered:
 
 ## Entries
 
+### 2.8.0 — 2026-12-23 · Filter page rebuilt after `Cs1237ImuDataShow_V3.py`; defaults to the Calculate-page formula, report synced
+
+`APP_VERSION` 2.7.0 → **2.8.0**. No firmware change.
+
+- **The Filter tab is now a waveform-quality judge.** New pure-numpy
+  `analyzer/dsp/judge.py` ports the reference script's evaluation:
+  criterion curve = expression on the block's last N points (default 64);
+  knee = maximum chord distance below the start→peak chord; angle = difference
+  of the least-squares line slopes before/after the knee after normalising
+  x to [0, 1] and y to [baseline, peak]; mono ratio = share of non-decreasing
+  steps (2 % tolerance) from knee to peak. Threshold counts for three regions
+  (`knee` / `all` / `tail`) classify each block as 良好 / 一般 / 误触发 / 不好
+  (误触发 checked before 不好). The reference expression table
+  (`halfmean / sma / diff / shift / step / where / clip / maxof / minof / pow /
+  j_raw / j_norm / envelope`, `^` → `**`, `idx / n / pi / e`) is ported as-is;
+  channel names accept both `accel_x…` and the project's `ax…`. Verified
+  against the reference script: 0 mismatches on 407 curves.
+- **Default criterion curve = the Calculate-page formula (用户口径).**
+  `FilterPanel` now opens in 「计算页公式 (同步)」: it reads the formula
+  currently active on the Calculate tab with the same line-selection logic as
+  the Statistics tab (`_parse_calc_expr`), evaluates it per block with the
+  Calculate page's own engine (`_eval_formula`, whole block → take the last N
+  points) and honours 「自动频点陷波」 per-block / per-point formula tables plus
+  the 起始点 / 截断点 range. Editing the formula on the Calculate tab and coming
+  back rescans automatically. Reference-script presets, per-point fallback
+  chains (with the 「回退时不救误触发」 switch) and custom expressions stay in
+  the dropdown as secondary choices. On the 772-block sample log a scan takes
+  about 0.2 s (`square(diff(az))`) to 0.6 s (`notch(az, …)`).
+- **Filter tab UI** rebuilt around three rows of controls (criterion curve /
+  expression / tail points / good angle / bad angle / mono ratio / threshold 1
+  + count + region / threshold 2 + count + region / tail-window N / fallback
+  lock / select-to-jump / rescan), a left plot area (selected block's criterion
+  curve with knee, peak, fitted segments and angle callout; angle histogram;
+  per-block angle scatter coloured by class) and a right panel (class-coloured
+  per-block table, class summary with source line, quick bad-wave list with
+  ‹ ›, export CSV, jump to the Wave tab). Layout adapts to narrow windows
+  (`stack` under 980 px wide). Changing judgement parameters re-classifies the
+  cached curves without re-reading data; changing the tail point count
+  rescans.
+- **Report export on the Filter tab is synced.** `_export_report` now has a
+  dedicated `filter` section: formula source and formula text, KPI counts per
+  class, class statistics table, threshold parameters, 误触发 / 不好 list,
+  per-block result table and the chart image. `FilterPanel.report_data()`
+  re-syncs with the Calculate page first, so the report always carries the
+  formula currently in use. The report footer now credits 作者：周晓伟.
+- **`_attach_log` ordering fix**: the Filter tab is refreshed after
+  `refresh()` (and after `_avail_imu` is updated), so the Calculate panel has
+  already reset its default expression for the new file's channels; opening a
+  y-only CSV no longer leaves the Filter tab reading a stale `ax + ay - az`.
+- `tests/smoke.py`: new case 「筛选页·计算页公式同步」 covering judge metrics /
+  class precedence / fallback lock, the expression engine, whole-block
+  Calculate-formula curves against `load_block`, per-block formulas, UI sync
+  after a formula change, tail rescan, preset switching and the exported HTML
+  report (formula / statistics / author).
+
 ### 2.7.0 — 2026-12-23 · Per-frame single-axis acceleration CSV (`y_raw`) support, sampling rate from `time_ms`
 
 `APP_VERSION` 2.6.14 → **2.7.0**. No firmware change.

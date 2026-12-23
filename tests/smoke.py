@@ -727,6 +727,174 @@ def main():
 
     check("自动频点陷波（文件频点）", _auto_notch_gui)
 
+    def _filter_calc_sync():
+        """筛选页：默认用「计算」页公式当判据曲线，改公式自动重扫，报告同步。"""
+        from analyzer.config import IMU_CHANNELS, IMU_COL0
+        from analyzer.dsp.judge import (
+            CALC_CHANNEL_NAME, CALC_SYNC_LABEL, CalcFormula, JudgeConfig,
+            JudgeError, RouteCurve, analyze_curve, classify_blocks,
+            classify_curve, eval_curve, evaluate_blocks_calc, expr_axes,
+        )
+        from analyzer.dsp.metrics import _eval_formula
+        from analyzer.dsp.spectrum import _estimate_fs
+        by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}
+
+        # ---- 判据：拐点 / 拐角 / 单调比 / 三区间计数 / 分类优先级 ----
+        good = np.array([0.0] * 60 + [0.1, 0.3, 0.6, 1.0])
+        mg = analyze_curve(good, 0.2, 5.0, "knee", 8)
+        assert mg.ok and mg.peak_idx == 63 and mg.mono == 1.0, (mg.peak_idx, mg.mono)
+        assert mg.angle >= 75.0, mg.angle
+        assert mg.count("all", 1) == int((good > 0.2).sum())
+        assert mg.count("all", 2) == int((good > 5.0).sum())
+        assert mg.count("knee", 1) == int((good[mg.knee:] > 0.2).sum())
+        assert mg.count("tail", 2) == int((good[-8:] > 5.0).sum())
+        cfg = JudgeConfig(threshold20=0.2, threshold30=5.0,
+                          count20_min=5, count30_min=2)
+        assert classify_curve(mg, cfg) == "良好"
+        ramp = np.linspace(0, 1, 64)
+        mr = analyze_curve(ramp, 0.2, 0.8, "all", 8)
+        assert mr.ok and mr.angle < 1.0, mr.angle
+        assert classify_curve(mr, cfg) == "误触发", classify_curve(mr, cfg)
+        # 阈值一 5（超 0 个）→ 不算误触发；阈值二 5（超 0 个 < 2）→ 不好
+        cfg_bad = JudgeConfig(threshold20=5.0, threshold30=5.0,
+                              count20_min=5, count30_min=2)
+        mrb = analyze_curve(ramp, 5.0, 5.0, "knee", 8)
+        assert classify_curve(mrb, cfg_bad) == "不好", classify_curve(mrb, cfg_bad)
+        # 两个条件同时成立（超阈值一 >5 个、超阈值二 <2 个）→ 误触发优先
+        mb = analyze_curve(ramp, 0.2, 2.0, "knee", 8)
+        cfg_pre = JudgeConfig(threshold20=0.2, threshold30=2.0,
+                              count20_min=5, count30_min=2)
+        assert classify_curve(mb, cfg_pre) == "误触发"
+        # 回退链：第一路误触发，锁住不救（默认）；不锁就退到第二路良好
+        r1 = RouteCurve(name="r1", expr="ramp", curve=ramp)
+        r2 = RouteCurve(name="r2", expr="good", curve=good)
+        res_l, _u = classify_blocks([[r1, r2]], cfg, True)
+        assert res_l[0].label == "误触发" and res_l[0].channel == "r1"
+        res_u, _u = classify_blocks([[r1, r2]], cfg, False)
+        assert res_u[0].label == "良好" and res_u[0].channel == "r2"
+
+        # ---- 表达式引擎（参考脚本口径）：^ 乘方 / 简写 / j_raw / 空表达式 ----
+        assert expr_axes("sma(diff(az)^2, 2)") == {"accel_z"}
+        assert expr_axes("j_raw(accel_y)") == {"accel_y"}
+        z = np.round(np.linspace(-500, 1500, 200))     # j_raw 要 16 位整数计数
+        chans = {"accel_z": z, "az": z, "gyro_z": np.zeros(200),
+                 "accel_x": z, "ax": z, "accel_y": -z, "ay": -z}
+        a = eval_curve("(accel_z - halfmean(accel_z))^2", chans, tail=64)
+        b = eval_curve("(az - halfmean(az))**2", chans, tail=64)
+        assert a.size == 64 and np.allclose(a, b)
+        assert np.all(np.isfinite(eval_curve("j_raw(az)", chans, tail=64)))
+        assert np.all(np.isfinite(eval_curve("envelope(ax, ay, az)", chans, tail=64)))
+        try:
+            eval_curve("   ", chans, tail=64)
+            raise AssertionError("空表达式应报 JudgeError")
+        except JudgeError:
+            pass
+
+        # ---- 计算页公式求值：整块求值取末尾 tail 点；按块公式表 ----
+        _st, imu = win.log.load_block(0)
+        t = imu[:, 1].astype(float)
+        fs = _estimate_fs(t)
+        data = {ch: imu[:, IMU_COL0 + k] for k, ch in enumerate(IMU_CHANNELS)}
+        spec0 = CalcFormula(expr="square(az)", ch="az")
+        rr0 = evaluate_blocks_calc(win.log, spec0, 32)
+        az0 = data["az"]
+        assert len(rr0) == win.log.n_blocks
+        assert np.allclose(rr0[0][0].curve, (az0 ** 2)[-32:]), "和整块公式结果不一致"
+        spec_b = CalcFormula(expr="abs(diff(az))", ch="az", by_block={0: "square(az)"})
+        rrb = evaluate_blocks_calc(win.log, spec_b, 32)
+        assert rrb[0][0].expr == "square(az)" and rrb[1][0].expr == "abs(diff(az))"
+        assert rrb[0][0].curve.size == 32 and rrb[1][0].curve.size == 32
+
+        # ---- 界面：默认「计算页公式 (同步)」= 计算页当前公式 ----
+        nb.select(by_name["计算"])
+        root.update()
+        cp = win.calc_panel
+        assert cp is not None
+        cp.expr_text.delete("1.0", "end")
+        cp.expr_text.insert("1.0", "notch(az, 125, 20)")
+        cp.plot()
+        root.update()
+        nb.select(by_name["筛选"])
+        root.update()
+        fp = getattr(win, "filter_panel", None)
+        assert fp is not None, "筛选页没建起来"
+        assert fp.curve_var.get() == CALC_SYNC_LABEL, fp.curve_var.get()
+        assert fp.expr_var.get() == "notch(az, 125, 20)", fp.expr_var.get()
+        assert len(fp.results) == win.log.n_blocks == 3, len(fp.results)
+        assert all(r.channel == CALC_CHANNEL_NAME for r in fp.results)
+        assert all(r.curve.size == 64 for r in fp.results)
+        y = np.atleast_1d(np.asarray(_eval_formula(
+            "notch(az, 125, 20)", x=data["az"], axis="az", data=data,
+            t=t, fs=fs), dtype=float)).ravel()
+        assert np.allclose(fp._routes[0][0].curve, y[-64:]), \
+            "判据曲线不是计算页公式在整块上求值的末尾 64 点"
+        assert "计算页公式" in fp.sum_var.get(), fp.sum_var.get()
+        assert fp.tree.item(fp.tree.get_children()[0], "values")[4] == "计算页公式"
+
+        # 尾段点数改了要重扫（等价于 180ms 后的 _scan_now）
+        fp.tail_var.set("32")
+        fp._on_scan_param()
+        if fp._job_scan is not None:
+            fp.after_cancel(fp._job_scan)
+            fp._job_scan = None
+        fp.scan(force=False)
+        assert all(rc[0].curve.size == 32 for rc in fp._routes), \
+            [rc[0].curve.size for rc in fp._routes]
+
+        # ---- 计算页改公式 → 回到筛选页自动重扫 ----
+        nb.select(by_name["计算"])
+        root.update()
+        cp.expr_text.delete("1.0", "end")
+        cp.expr_text.insert("1.0", "square(diff(az))")
+        root.update()
+        nb.select(by_name["筛选"])
+        root.update()
+        assert fp.curve_var.get() == CALC_SYNC_LABEL
+        assert fp.expr_var.get() == "square(diff(az))", fp.expr_var.get()
+        assert fp.results and all(r.expr == "square(diff(az))" for r in fp.results)
+
+        # ---- 预设公式仍可选（参考脚本口径），再切回计算页公式 ----
+        fp.curve_var.set("accel_z 平方 (默认)")
+        fp._on_curve_selected()
+        root.update()
+        assert fp.expr_var.get() == "(accel_z - halfmean(accel_z))^2"
+        assert all(r.expr == "(accel_z - halfmean(accel_z))^2" for r in fp.results)
+        fp.curve_var.set(CALC_SYNC_LABEL)
+        fp._on_curve_selected()
+        root.update()
+        assert fp.expr_var.get() == "square(diff(az))", fp.expr_var.get()
+        assert all(r.expr == "square(diff(az))" for r in fp.results)
+
+        # ---- 报告：report_data 与筛选页同一口径；导出 HTML 含公式 / 分类 / 作者 ----
+        dat = fp.report_data()
+        assert dat and dat["n"] == 3 and dat["formula"] == "square(diff(az))", dat
+        assert dat["calc_mode"] and len(dat["classes"]) == 4
+        assert len(dat["rows"]) == 3 and len(dat["params"]) >= 6
+        import analyzer.extras.stat as _stat_mod
+        out = os.path.join(tmp, "filter_report.html")
+        saved = (_stat_mod.filedialog.asksaveasfilename,
+                 _stat_mod.messagebox.askyesno,
+                 _stat_mod.messagebox.showinfo)
+        _stat_mod.filedialog.asksaveasfilename = lambda **kw: out
+        _stat_mod.messagebox.askyesno = lambda *a, **k: False
+        _stat_mod.messagebox.showinfo = lambda *a, **k: None
+        try:
+            win._export_report()
+        finally:
+            (_stat_mod.filedialog.asksaveasfilename,
+             _stat_mod.messagebox.askyesno,
+             _stat_mod.messagebox.showinfo) = saved
+        assert os.path.exists(out), "筛选页报告没生成"
+        html_txt = open(out, encoding="utf-8").read()
+        assert "筛选 · 波形评价" in html_txt and "square(diff(az))" in html_txt, \
+            "报告没同步计算页公式"
+        assert "作者：周晓伟" in html_txt, "报告缺作者署名"
+        assert "分类统计" in html_txt and "逐块结果" in html_txt
+        return "计算页公式 %s · 3 块 · 报告 %d KB" % (
+            "square(diff(az))", len(html_txt) // 1024)
+
+    check("筛选页·计算页公式同步", _filter_calc_sync)
+
     def _spec_bands():
         """频谱页：框选不改 N/df，只多出色带标出选中段频段。"""
         by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}

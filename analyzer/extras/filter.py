@@ -1,252 +1,415 @@
 # -*- coding: utf-8 -*-
-"""筛选页：az 尾段扫描与上升宽度特征。
+"""筛选页：波形评价（按 Cs1237ImuDataShow_V3.py 的评价界面重做）。
 
-拆分自原单文件主程序，逻辑未改动。
+每条采集块按「判据曲线」做形态评价：
+
+    判据曲线  = 默认「计算页公式 (同步)」：计算页当前公式整块求值后取末尾 N 点
+                （和统计页同一条公式；自动频点陷波按块 / 按测点换公式）
+                也可选参考脚本口径的预设公式 / 逐点回退链 / 自定义表达式
+    拐点/拐角 = 起点到峰值的弦下方最大垂距点、拐点前后两段拟合直线夹角
+    单调比    = 拐点到峰值之间上升步数的占比（允许 2% 抖动）
+
+按 拐角 + 单调比 + 阈值计数 分成四类：良好 / 一般 / 误触发 / 不好：
+    良好   : 拐角 >= 良好阈值 且 单调比 >= 单调比阈值
+    误触发 : 拐角 <  差阈值  且 区间内 >阈值一 的个数 > 设定值（默认全波形、20000、5 个）
+    不好   : 拐角 <  差阈值  且 区间内 >阈值二 的个数 < 设定值（默认拐点到末尾、30000、2 个）
+    一般   : 其余（误触发优先于不好）
+
+界面由三部分组成：
+  · 顶部参数栏：判据曲线下拉 / 表达式 / 尾段点数 / 四类判据参数 / 回退开关
+  · 左侧图：上为选中块的判据曲线（拐点、峰值、拟合段、拐角标注、统计框），
+            下为拐角分布直方图 + 各块拐角散点（按类别着色）
+  · 右侧：逐块结果表（按类别着色）、分类统计、不良波形快查、跳转按钮、导出 CSV
+导出报告时 `report_data()` 把同一份公式与结果交给外壳的 `_export_report`
+（筛选页报告与界面 / 计算页同步）。
 """
 
+import csv
 import time
-import numpy as np
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, messagebox, ttk
+
+import numpy as np
 
 from analyzer.ui import mpl as _mpl
 
 from analyzer.config import BAR_BG, IMU_CHANNELS, UI_FONT
-from analyzer.dsp.probe import scan_az_tails, tail_features
+from analyzer.dsp.judge import (
+    CALC_CHANNEL_NAME,
+    CALC_SYNC_LABEL,
+    CANON_TO_SHORT,
+    CLASS_BAD,
+    CLASS_COLORS,
+    CLASS_GOOD,
+    CLASS_MID,
+    CLASS_MISFIRE,
+    CLASS_ORDER,
+    CLASS_TEXT_COLORS,
+    CUSTOM_CHAIN_LABEL,
+    CUSTOM_LABEL,
+    ENVELOPE_EXPR,
+    FALLBACK_PRESETS,
+    PRESET_FORMULAS,
+    REGION_ALL,
+    REGION_KNEE,
+    REGION_LABELS,
+    REGION_TAIL,
+    CalcFormula,
+    JudgeConfig,
+    classify_blocks,
+    evaluate_blocks,
+    evaluate_blocks_calc,
+    expr_axes,
+)
 from analyzer.ui.kit import ToolTip
 
 __all__ = ["FilterPanel"]
 
+# 判据曲线 / 统计图的配色（与参考脚本一致）
+_PLOT_COLORS = {
+    CLASS_GOOD: "#2e9e4f",
+    CLASS_MID: "#7a7a7a",
+    CLASS_MISFIRE: "#e08a1e",
+    CLASS_BAD: "#d0453f",
+}
+_HIST_COLORS = {
+    CLASS_GOOD: "#4caf50",
+    CLASS_MID: "#9e9e9e",
+    CLASS_MISFIRE: "#ffb74d",
+    CLASS_BAD: "#ef5350",
+}
+_DOT_COLORS = dict(_PLOT_COLORS)
+
+_EXPR_TIP = (
+    "判据曲线公式。\n"
+    "· 模式为「计算页公式 (同步)」时，这里显示「计算」页当前公式（只读看着用，\n"
+    "  改公式请到「计算」页；按「应用」= 重新读一遍计算页并扫描）；\n"
+    "· 在这里直接改字会切到「自定义表达式」：在每块末尾 N 点上求值，^ 表示乘方。\n"
+    "变量: accel_x / accel_y / accel_z / gyro_x / gyro_y / gyro_z\n"
+    "      （简写 ax / ay / az / gx / gy / gz）、idx、n、pi、e\n"
+    "函数: sqrt log log10 exp abs sin cos tan sign square floor round\n"
+    "      mean halfmean sum median std min max ptp cumsum cummax diff\n"
+    "      sma smooth clip norm maxof minof pow shift where step\n"
+    "      j_raw(轴1[,轴2])  j_norm(轴1[,轴2])  envelope(轴1[,轴2,轴3])\n"
+    "回退链用 ; 分隔多路公式，按顺序尝试。"
+)
+
+
+def _short_name(label):
+    """下拉里的长公式名 -> 表格「通道」列的短名。"""
+    s = (label or "").strip()
+    if not s:
+        return "—"
+    s = s.replace("accel_", "a").replace("gyro_", "g")
+    s = s.replace(" (默认)", "").replace("(默认)", "")
+    s = s.replace(" (推荐·最准)", "").replace(" (查全高)", "")
+    s = s.replace(" (碰撞检测)", "")
+    s = s.replace("（默认）", "").replace("（推荐·最准）", "").replace("（查全高）", "")
+    s = s.replace("差分平方", "差分").replace("能量和", "").replace(" ", "")
+    if len(s) > 15:
+        s = s[:14] + "…"
+    return s
+
+
+def _calc_formula_spec(viewer) -> CalcFormula:
+    """把「计算」页当前生效的公式读成 CalcFormula（与统计页同一口径）。
+
+    主公式用 `viewer._parse_calc_expr()`（统计页挑那一行的同一套逻辑）：
+    多行表达式时同样是统计页用的那行；自动频点陷波生效时带出 by_block /
+    by_point 表，起始点 / 截断点 / 指标也只算这段一并带过来。
+    计算面板是惰性建的 —— 没点过「计算」页就先建出来（用它的默认表达式）。
+    """
+    spec = CalcFormula()
+    cp = getattr(viewer, "calc_panel", None)
+    if cp is None:
+        ensure = getattr(viewer, "_ensure_calc", None)
+        if callable(ensure):
+            try:
+                ensure()
+            except Exception:          # noqa: BLE001
+                pass
+        cp = getattr(viewer, "calc_panel", None)
+    if cp is None:
+        spec.error = "「计算」页还没打开过，取不到公式"
+        return spec
+
+    got = None
+    parse = getattr(viewer, "_parse_calc_expr", None)
+    if callable(parse):
+        try:
+            got = parse()
+        except Exception:              # noqa: BLE001
+            got = None
+    if got:
+        spec.expr = (got.get("expr") or "").strip()
+        spec.ch = (got.get("ch") or "").strip()
+    else:
+        # 兜底：表达式框里第一条非空行（公式本身认不出来时也尽量显示出来）
+        try:
+            lines = [ln.strip() for ln in
+                     cp.expr_text.get("1.0", "end").splitlines() if ln.strip()]
+        except (AttributeError, tk.TclError):
+            lines = []
+        spec.expr = lines[0] if lines else ""
+
+    # 自动频点陷波（按块用文件记录的频点 / 旧日志按测点扫谱）
+    auto = None
+    if hasattr(cp, "get_auto_notch"):
+        try:
+            auto = cp.get_auto_notch()
+        except Exception:              # noqa: BLE001
+            auto = None
+    if auto and auto.get("exprs"):
+        if auto.get("src") == "file":
+            spec.by_block = {int(k): str(v) for k, v in auto["exprs"].items()}
+        else:
+            spec.by_point = {k: str(v) for k, v in auto["exprs"].items()}
+
+    # 起始点 / 截断点 / 指标也只算这段（与统计页一致）
+    for key, var in (("trim", "trim_var"), ("cut", "cut_var")):
+        try:
+            setattr(spec, key, int(getattr(cp, var).get()))
+        except (AttributeError, TypeError, ValueError, tk.TclError):
+            pass
+    try:
+        spec.metric_win = bool(cp.metric_win_var.get())
+    except (AttributeError, tk.TclError):
+        spec.metric_win = False
+
+    if not spec.expr and not spec.by_block and not spec.by_point:
+        spec.error = "计算页表达式为空"
+    return spec
+
 
 class FilterPanel(tk.Frame):
-    """筛选：只留「前面平、最后一下弹起来」的块。
+    """筛选：波形评价（判据曲线 -> 拐角 / 单调比 / 计数 -> 四类）。"""
 
-    判据三条（都可调）：
-        1. 前段 ≤ A（前 L-k 点最大值 ÷ 峰值，默认 0.10）—— 主判据：撞之前不能有鼓包
-        2. 上升沿 ≤ B 点（从末点往回连续高于起跳线的采样数，默认 3）—— 主判据：
-           必须是「一下」弹起来，不是斜着爬上去
-        3. 激增 ≥ N 倍（末点 ÷ 前段最大值，默认 3）—— 保底，防止前段平但没有激增
-    另有「末位 ≥」「角度 ≥」两条可选的加严手段，默认都不参与。
-    表格按「只看坏 / 只看通过 / 全部」列出，↑↓ 逐条预览，双击/按钮→跳波形页。
-    """
-
-    MODES = ["自动 · P1", "自动 · P2", "自动 · P5",
-             "自动 · P10", "自动 · P20", "手动"]
-    PCT = {"自动 · P1": 1, "自动 · P2": 2, "自动 · P5": 5,
-           "自动 · P10": 10, "自动 · P20": 20}
-    VIEWS = ["只看坏", "只看通过", "全部"]
-    ANG_MAX = 40.0       # 滑块上限：实测两台机器落在 5~21°，40° 足够
-    _VIEW_MAX = 20000    # 表格最多塞这么多行（1.3 万行 Tk 也能扛，只是慢一点）
+    _VIEW_MAX = 20000     # 表格最多塞这么多行；超过的块仍参与统计 / 不良快查
 
     def __init__(self, master, viewer):
         super().__init__(master, background="#f5f5f5")
         self.viewer = viewer
-        self._path = None          # 已扫描的文件
-        self._sig = None           # 已扫描的参数指纹（通道/基线窗/尾段）
-        self.Y = np.empty((0, 64))
-        self.ok = np.zeros(0, dtype=bool)
-        self.slope = self.peak = self.prer = self.endr = np.zeros(0)
-        self.ang = np.zeros(0)
-        self.boost = np.zeros(0)
-        self.sh = np.ones(0)       # 肩高：最后一跳的起跳高度 ÷ 峰值
-        self.width = np.zeros(0, dtype=int)   # 上升沿宽度（采样点数）
-        self.th = 0.0              # 角度阈值（度）
-        self.passed = np.zeros(0, dtype=bool)
+        self._log_obj = None
+        self._path = None
+        self._sig = None
+        self._routes = []            # evaluate_blocks 的结果（每块一条回退链的曲线）
+        self.results = []            # classify_blocks 的结果（BlockResult 列表）
+        self._used = {}
         self._sel_idx = None
-        self._pass_list = []
-        self._view_list = []
-        self._view_set = set()
-        self._sync = False         # 回填控件时屏蔽回调
-        self._last_sync = -1.0     # 上次程序回填的角度值
-        self._in_draw = False
-        self._job = None
+        self._rows = []              # 表格里实际列出的块下标
+        self._bad_rows = [None]
+        self._bad_vals = []
+        self._preset_expr = {}
+        self._chain_map = {}
+        self._calc_spec = None       # 当前「计算页公式」快照（CalcFormula）
+        self._choices_avail = set()
+        self._choice_ready = False
+        self._region_map = {txt: key for txt, key in REGION_LABELS}
+        self._in_tree_ops = False
+        self._in_bad = False
+        self._job_scan = None
+        self._job_re = None
+        self._scan_ms = 0
+        self._empty_msg = "未打开日志"
+        self._cv_w = None
+        self._cv_h = None
+        self._scatter_on = True
         self._build()
 
-    # ---------------- 界面 ----------------
+    # ======================================================================
+    # 界面
+    # ======================================================================
+
+    def _spin(self, parent, var, width, lo, hi, inc, cb, tip=None):
+        sp = ttk.Spinbox(parent, textvariable=var, width=width, from_=lo,
+                         to=hi, increment=inc, command=cb)
+        sp.bind("<Return>", cb)
+        sp.bind("<FocusOut>", cb)
+        if tip:
+            ToolTip(sp, tip)
+        return sp
 
     def _build(self):
         F = (UI_FONT, 9)
         bar = tk.Frame(self, background=BAR_BG)
         bar.pack(side=tk.TOP, fill=tk.X)
 
-        # ---- 第一行：处理参数 ----
+        # ---- 第一行：判据曲线 / 表达式 / 尾段 ----
         r1 = tk.Frame(bar, background=BAR_BG)
         r1.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(6, 2))
 
-        tk.Label(r1, text="通道", background=BAR_BG, font=F).pack(side=tk.LEFT)
-        self.chan_var = tk.StringVar(value="az")
-        self.chan_cb = ttk.Combobox(r1, textvariable=self.chan_var, width=5,
-                                    state="readonly",
-                                    values=list(IMU_CHANNELS))
-        self.chan_cb.pack(side=tk.LEFT, padx=(3, 10))
-        self.chan_cb.bind("<<ComboboxSelected>>", self._on_param)
+        tk.Label(r1, text="判据曲线", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.curve_var = tk.StringVar(value=CALC_SYNC_LABEL)
+        self.curve_cb = ttk.Combobox(r1, textvariable=self.curve_var, width=34,
+                                     state="readonly", values=[CALC_SYNC_LABEL])
+        self.curve_cb.pack(side=tk.LEFT, padx=(3, 8))
+        self.curve_cb.bind("<<ComboboxSelected>>", self._on_curve_selected)
+        ToolTip(self.curve_cb,
+                "评价波形用的判据曲线：\n"
+                "· 计算页公式 (同步)（默认）—— 直接用「计算」页当前生效的公式，\n"
+                "  整块求值后取末尾 N 点作为判据曲线（和统计页同一口径）；\n"
+                "  在计算页改完公式回到本页会自动重扫；\n"
+                "· 其余预设公式 / 逐点回退链 / 自定义表达式沿用参考脚本\n"
+                "  Cs1237ImuDataShow_V3.py 的口径。预设只列出本文件有的通道。")
 
-        self.base_var = tk.StringVar(value="32")
+        tk.Label(r1, text="表达式", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.expr_var = tk.StringVar(value="")
+        self.expr_ent = ttk.Entry(r1, textvariable=self.expr_var)
+        self.expr_ent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(3, 4))
+        self.expr_ent.bind("<Return>", lambda e: self._apply_expr())
+        self.expr_ent.bind("<KeyRelease>", self._on_expr_edited)
+        ToolTip(self.expr_ent, _EXPR_TIP)
+
+        self.apply_btn = ttk.Button(r1, text="应用", width=6,
+                                    style="Accent.TButton", command=self._apply_expr)
+        self.apply_btn.pack(side=tk.LEFT, padx=(0, 8))
+        ToolTip(self.apply_btn,
+                "重新读当前模式对应的公式并扫描全部块：\n"
+                "· 计算页公式 (同步)：重新读一遍计算页公式（改了计算页公式后点它也行）；\n"
+                "· 其他：按表达式框里的内容算（回退链用 ; 分隔）；\n"
+                "  在表达式框里改过字再点它，会切到「自定义表达式」。")
+
+        tk.Label(r1, text="尾段", background=BAR_BG, font=F).pack(side=tk.LEFT)
         self.tail_var = tk.StringVar(value="64")
-        self.k_var = tk.StringVar(value="4")
-        for lbl, var, w, tip in (
-                ("基线窗", self.base_var, 5,
-                 "baseline(x, N) 的窗口点数，默认 32。\n"
-                 "改这个要整份重扫（13000 块约 1 秒）。"),
-                ("尾段点数", self.tail_var, 5,
-                 "只保留最后多少个点。默认 64，即用户口径的最后 64 点。"),
-                ("斜率点数", self.k_var, 4,
-                 "用最后几个点拟合斜率。\n"
-                 "上升沿通常只有 1~3 点，4 点既包含整条上升沿、又留 1 点基线，"
-                 "再少容易被单点噪声带偏，再多会被基线稀释。")):
-            tk.Label(r1, text=lbl, background=BAR_BG, font=F).pack(side=tk.LEFT)
-            sp = ttk.Spinbox(r1, textvariable=var, width=w, from_=2, to=999,
-                             increment=1, command=self._on_param)
-            sp.pack(side=tk.LEFT, padx=(3, 10))
-            sp.bind("<Return>", self._on_param)
-            sp.bind("<FocusOut>", self._on_param)
-            ToolTip(sp, tip)
+        self.tail_sp = self._spin(
+            r1, self.tail_var, 5, 8, 9999, 1, self._on_scan_param,
+            "每个块只取末尾 N 个点作为判据曲线窗口（默认 64，与参考脚本一致）。")
+        self.tail_sp.pack(side=tk.LEFT, padx=(3, 1))
+        tk.Label(r1, text="点", background=BAR_BG, font=F).pack(side=tk.LEFT)
 
-        tk.Label(r1, text="角度阈值", background=BAR_BG, font=F).pack(side=tk.LEFT)
-        # 默认「手动 0°」= 角度这条不参与筛选：它会把「激增 27 倍但上升沿跨
-        # 3~4 个点」的好块判死（实测块 8 就是这样）。要用再拖滑杆或选自动分位。
-        self.mode_var = tk.StringVar(value="手动")
-        self.mode_cb = ttk.Combobox(r1, textvariable=self.mode_var, width=9,
-                                    state="readonly", values=self.MODES)
-        self.mode_cb.pack(side=tk.LEFT, padx=(3, 4))
-        self.mode_cb.bind("<<ComboboxSelected>>", self._on_threshold_mode)
-        ToolTip(self.mode_cb,
-                "辅助判据，默认「手动 0」= 不参与筛选。\n"
-                "上升角 = atan(末 k 点斜率 ÷ 本块峰值)；自动按本文件分位取值。\n"
-                "注意它会随「斜率点数」漂：同一个好块 k=2 是 44°、k=5 只剩 11.5°，\n"
-                "而且分布只有 15~17°，拖 0.5° 就砍掉一大片 —— 主要在「激增 ×」不够用时加严。")
-
-        self.th_var = tk.StringVar(value="0.0")
-        self.th_sp = ttk.Spinbox(r1, textvariable=self.th_var, width=6,
-                                 from_=0.0, to=self.ANG_MAX, increment=0.1,
-                                 command=self._on_th_entry)
-        self.th_sp.pack(side=tk.LEFT, padx=(0, 3))
-        self.th_sp.bind("<Return>", self._on_th_entry)
-        self.th_sp.bind("<FocusOut>", self._on_th_entry)
-        ToolTip(self.th_sp,
-                "角度阈值（度）。直接改这里会切到「手动」。\n"
-                "改完按回车或点别处生效。")
-
-        self.th_scale = tk.Scale(r1, from_=0.0, to=self.ANG_MAX,
-                                 resolution=0.1, orient=tk.HORIZONTAL,
-                                 length=150, width=11, showvalue=0,
-                                 sliderlength=16, bd=0, highlightthickness=0,
-                                 background=BAR_BG, troughcolor="#cfcfcf",
-                                 sliderrelief="raised",
-                                 activebackground="#4a90d9",
-                                 command=self._on_scale)
-        self.th_scale.pack(side=tk.LEFT, padx=(0, 2))
-        tk.Label(r1, text="°", background=BAR_BG, font=F).pack(side=tk.LEFT)
-        ToolTip(self.th_scale,
-                "辅助判据：默认 0°（不参与）。拖动即切「手动」，松手 0.15 秒重筛。\n"
-                "角度分布很窄（两台机都在 15~17°），拖 0.5° 就会砍掉一大片；\n"
-                "它还会随「斜率点数」漂（同一个好块 k=2 是 44°、k=5 只剩 11.5°）。\n"
-                "平时看「激增 ×」就够了，这里只在需要再加严时用。")
-
-        # ---- 第二行：另两条判据 + 状态 ----
+        # ---- 第二行：良好 / 差 / 单调比 / 阈值一 ----
         r2 = tk.Frame(bar, background=BAR_BG)
-        r2.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6))
+        r2.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 2))
 
-        tk.Label(r2, text="前段 ≤", background=BAR_BG, font=F).pack(side=tk.LEFT)
-        self.pre_var = tk.StringVar(value="0.10")
-        sp = ttk.Spinbox(r2, textvariable=self.pre_var, width=5, from_=0.0,
-                         to=1.0, increment=0.01, command=self._refilter)
-        sp.pack(side=tk.LEFT, padx=(3, 10))
-        sp.bind("<Return>", self._refilter)
-        sp.bind("<FocusOut>", self._refilter)
-        ToolTip(sp,
-                "前段最大 ÷ 峰值。默认 0.10，即「撞之前那段不能高过峰值的 10%」。\n"
-                "要的块（#4532 峰值 50667）：前段最大 1860 → 0.037；\n"
-                "不要的块（#61）：前段有两个 3717 的鼓包 → 0.315；\n"
-                "#4546 → 0.157、#77 → 0.185，都会被这条挡掉。\n"
-                "注意两台机的基线噪声差 3 倍（中位 0.026 vs 0.086），所以这个数\n"
-                "没有「通用值」：切文件后看通过率，30% 以下就放宽到 0.15 左右。\n"
-                "填 1.0 = 不判这一条。")
+        tk.Label(r2, text="良好拐角 ≥", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.good_var = tk.StringVar(value="75")
+        self.good_sp = self._spin(
+            r2, self.good_var, 4, 0, 180, 1, self._on_judge_param,
+            "拐角 ≥ 该值且单调比达标 → 良好（默认 75°）。")
+        self.good_sp.pack(side=tk.LEFT, padx=(3, 1))
+        tk.Label(r2, text="°", background=BAR_BG, font=F).pack(side=tk.LEFT, padx=(0, 8))
 
-        tk.Label(r2, text="上升沿 ≤", background=BAR_BG, font=F).pack(side=tk.LEFT)
-        self.w_var = tk.StringVar(value="3")
-        sp = ttk.Spinbox(r2, textvariable=self.w_var, width=4, from_=1, to=64,
-                         increment=1, command=self._refilter)
-        sp.pack(side=tk.LEFT, padx=(3, 1))
-        sp.bind("<Return>", self._refilter)
-        sp.bind("<FocusOut>", self._refilter)
-        tk.Label(r2, text="点", background=BAR_BG, font=F).pack(side=tk.LEFT,
-                                                              padx=(0, 10))
-        ToolTip(sp,
-                "从末点往回数，连续高于「起跳线」的采样点数。起跳线 =\n"
-                "max(峰值×5%, 前段噪声×3)。默认 3 点。\n"
-                "要的块 #4532 是 `1→6104→50667`，跨 2 点；\n"
-                "不要的块 #70 是 `967→1868→2678→8783→34075`，跨 4 点；\n"
-                "#77 跨 5 点 —— 这类「斜着爬上去」的只有这条抓得住，\n"
-                "它们的激增倍数（12.6× / 5.4×）和前段（0.079 / 0.185）看着都不差。\n"
-                "填 64 = 不判这一条。")
+        tk.Label(r2, text="差拐角 <", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.badang_var = tk.StringVar(value="60")
+        self.badang_sp = self._spin(
+            r2, self.badang_var, 4, 0, 180, 1, self._on_judge_param,
+            "拐角 < 该值时才可能判为「误触发」或「不好」（默认 60°）；\n"
+            "拐角落在 [差拐角, 良好拐角) 之间的一律算「一般」。")
+        self.badang_sp.pack(side=tk.LEFT, padx=(3, 1))
+        tk.Label(r2, text="°", background=BAR_BG, font=F).pack(side=tk.LEFT, padx=(0, 8))
 
-        tk.Label(r2, text="激增 ≥", background=BAR_BG, font=F).pack(side=tk.LEFT)
-        self.boost_var = tk.StringVar(value="3.0")
-        sp = ttk.Spinbox(r2, textvariable=self.boost_var, width=5, from_=0.0,
-                         to=10000.0, increment=0.5, command=self._refilter)
-        sp.pack(side=tk.LEFT, padx=(3, 1))
-        sp.bind("<Return>", self._refilter)
-        sp.bind("<FocusOut>", self._refilter)
-        tk.Label(r2, text="×", background=BAR_BG, font=F).pack(side=tk.LEFT,
-                                                              padx=(0, 8))
-        ToolTip(sp,
-                "保底判据：末点 ÷ 前段最大值，默认 3 倍。\n"
-                "「前段 ≤」和「上升沿 ≤」已经能挑出形状，这条只用来挡\n"
-                "「前面全零、最后一点也没起来」的块。填 0 = 不判。")
+        tk.Label(r2, text="单调比 ≥", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.mono_var = tk.StringVar(value="0.90")
+        self.mono_sp = self._spin(
+            r2, self.mono_var, 5, 0, 1, 0.05, self._on_judge_param,
+            "拐点到峰值的上升段里「不下降的步数」占比 ≥ 该值才算良好（默认 0.90，\n"
+            "允许 2% 峰值幅度的抖动）。")
+        self.mono_sp.pack(side=tk.LEFT, padx=(3, 8))
 
-        tk.Label(r2, text="视图", background=BAR_BG, font=F).pack(side=tk.LEFT)
-        self.view_var = tk.StringVar(value="只看坏")
-        self.view_cb = ttk.Combobox(r2, textvariable=self.view_var, width=8,
-                                    state="readonly", values=self.VIEWS)
-        self.view_cb.pack(side=tk.LEFT, padx=(3, 8))
-        self.view_cb.bind("<<ComboboxSelected>>",
-                          lambda e: self._fill_tree())
-        ToolTip(self.view_cb,
-                "只看坏：只列被剔掉的块 —— 点一行后按 ↑↓ 就能一条条看波形。\n"
-                "只看通过 / 全部：同样可以 ↑↓ 逐条走。")
+        tk.Label(r2, text="阈值一", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.thr20_var = tk.StringVar(value="20000")
+        self.thr20_sp = self._spin(
+            r2, self.thr20_var, 7, 0, 1e9, 1000, self._on_judge_param,
+            "「误触发」判据的幅值阈值（默认 20000）。\n"
+            "注意：它是按参考脚本的曲线幅值标定的，换公式（如差分平方）后需同步改。")
+        self.thr20_sp.pack(side=tk.LEFT, padx=(3, 8))
+
+        tk.Label(r2, text="误触发: 超过个数 >", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.cnt20_var = tk.StringVar(value="5")
+        self.cnt20_sp = self._spin(r2, self.cnt20_var, 3, 0, 100000, 1,
+                                   self._on_judge_param,
+                                   "设定区间内，超过「阈值一」的个数 > 该值 → 误触发（默认 5）。")
+        self.cnt20_sp.pack(side=tk.LEFT, padx=(3, 5))
+
+        self.region_mis_var = tk.StringVar(value=REGION_LABELS[1][0])
+        self.region_mis_cb = ttk.Combobox(r2, textvariable=self.region_mis_var,
+                                          width=13, state="readonly",
+                                          values=[t for t, _k in REGION_LABELS])
+        self.region_mis_cb.pack(side=tk.LEFT)
+        self.region_mis_cb.bind("<<ComboboxSelected>>", self._on_judge_param)
+        ToolTip(self.region_mis_cb,
+                "「误触发」统计超过阈值一的区间（默认「全波形」：存在超过 5 个超过阈值的值）。\n"
+                "可选：拐点到末尾整段 / 全波形 / 末尾固定 N 点。")
+
+        # ---- 第三行：阈值二 / 末尾 N 点 / 回退开关 / 重新扫描 ----
+        r3 = tk.Frame(bar, background=BAR_BG)
+        r3.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 6))
+
+        tk.Label(r3, text="阈值二", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.thr30_var = tk.StringVar(value="30000")
+        self.thr30_sp = self._spin(
+            r3, self.thr30_var, 7, 0, 1e9, 1000, self._on_judge_param,
+            "「不好」判据的幅值阈值（默认 30000）。")
+        self.thr30_sp.pack(side=tk.LEFT, padx=(3, 8))
+
+        tk.Label(r3, text="不好: 超过个数 <", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.cnt30_var = tk.StringVar(value="2")
+        self.cnt30_sp = self._spin(r3, self.cnt30_var, 3, 0, 100000, 1,
+                                   self._on_judge_param,
+                                   "设定区间内，超过「阈值二」的个数 < 该值 → 不好（默认 2）。\n"
+                                   "误触发优先判定（两者同时成立时算误触发）。")
+        self.cnt30_sp.pack(side=tk.LEFT, padx=(3, 5))
+
+        self.region_bad_var = tk.StringVar(value=REGION_LABELS[0][0])
+        self.region_bad_cb = ttk.Combobox(r3, textvariable=self.region_bad_var,
+                                          width=13, state="readonly",
+                                          values=[t for t, _k in REGION_LABELS])
+        self.region_bad_cb.pack(side=tk.LEFT, padx=(0, 8))
+        self.region_bad_cb.bind("<<ComboboxSelected>>", self._on_judge_param)
+        ToolTip(self.region_bad_cb,
+                "「不好」统计超过阈值二的区间（默认「拐点到末尾整段」：结束前少于 2 个超过阈值二的值）。")
+
+        tk.Label(r3, text="末尾N点", background=BAR_BG, font=F).pack(side=tk.LEFT)
+        self.tailwin_var = tk.StringVar(value="8")
+        self.tailwin_sp = self._spin(r3, self.tailwin_var, 4, 1, 100000, 1,
+                                     self._on_judge_param,
+                                     "「末尾固定 N 点」计数区间用的 N（默认 8）。")
+        self.tailwin_sp.pack(side=tk.LEFT, padx=(3, 10))
+
+        self.lock_var = tk.BooleanVar(value=True)
+        self.lock_cb = ttk.Checkbutton(r3, text="回退时不救误触发", variable=self.lock_var,
+                                       command=self._on_lock_toggle)
+        self.lock_cb.pack(side=tk.LEFT)
+        ToolTip(self.lock_cb,
+                "勾选（默认）：某路判为「误触发」的块不再继续回退，避免真实的提前触发\n"
+                "被后面的通道翻成良好；取消勾选则误触发也允许被挽救。\n"
+                "只在回退链（多路公式）时起作用。")
 
         self.jump_var = tk.BooleanVar(value=False)
-        cb = ttk.Checkbutton(r2, text="选中即跳转", variable=self.jump_var)
-        cb.pack(side=tk.LEFT, padx=(0, 8))
-        ToolTip(cb, "勾上：表格里选一行就跳到「波形」页看这一块的原始波形。\n"
-                    "默认关闭 —— 开着的话 ↑↓ 逐条预览会被立刻跳走。\n"
-                    "要看波形页时点右下「在波形页查看」或双击行。")
+        cbj = ttk.Checkbutton(r3, text="选中即跳转", variable=self.jump_var)
+        cbj.pack(side=tk.LEFT, padx=(10, 0))
+        ToolTip(cbj, "勾上：表格里选一行就跳到「波形」页看这一块的原始波形。\n"
+                     "默认关闭 —— 开着时 ↑↓ 逐条预览会被立刻跳走。")
 
-        b = ttk.Button(r2, text="重新扫描", style="GV.TButton",
-                       command=lambda: self.scan(force=True))
-        b.pack(side=tk.RIGHT)
-        ToolTip(b, "重新读一遍文件。换了文件或改了基线窗 / 尾段点数会自动重扫，\n"
-                   "这里用于手动强制刷新。")
-
-        # 状态只在表格标题行显示（第二行在 1000px 窗口里已经排满，放不下）
-        self.status_var = tk.StringVar(value="")
+        self.rescan_btn = ttk.Button(r3, text="重新扫描", style="GV.TButton",
+                                     command=lambda: self.scan(force=True))
+        self.rescan_btn.pack(side=tk.RIGHT)
+        ToolTip(self.rescan_btn, "重新读一遍文件并按当前公式 / 参数重算。")
 
         # ---- 主体：左图 / 右表 ----
         body = tk.Frame(self, bg="#ffffff")
         body.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         self._body = body
 
-        right = tk.Frame(body, width=452, bg="#fafafa")
+        right = tk.Frame(body, width=480, bg="#fafafa")
         right.pack(side=tk.RIGHT, fill=tk.Y)
         right.pack_propagate(False)
         self._right = right
-        self._right_w = 452
+        self._right_w = 480
         self._build_table(right)
 
         left = tk.Frame(body, bg="#ffffff")
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._left = left
         self._mode = "side"
+
         self.fig = _mpl.Figure(figsize=(8.2, 4.6), dpi=100)
-        self.ax_curve = self.fig.add_axes([0.090, 0.345, 0.895, 0.575])
-        self.ax_hist = self.fig.add_axes([0.090, 0.085, 0.895, 0.175])
+        self.ax_curve = self.fig.add_axes([0.085, 0.40, 0.90, 0.55])
+        self.ax_hist = self.fig.add_axes([0.085, 0.085, 0.50, 0.19])
+        self.ax_scatter = self.fig.add_axes([0.625, 0.085, 0.355, 0.19])
         self.canvas = _mpl.FigureCanvasTkAgg(self.fig, master=left)
         self.canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
-        self._cv_w = None
-        self._cv_h = None
-        self.canvas.get_tk_widget().bind("<Configure>", self._on_canvas_resize,
-                                         add="+")
+        self.canvas.get_tk_widget().bind("<Configure>", self._on_canvas_resize, add="+")
         tbf = tk.Frame(left)
         tbf.pack(side=tk.BOTTOM, fill=tk.X)
         _mpl.NavigationToolbar2Tk(self.canvas, tbf)
@@ -254,69 +417,107 @@ class FilterPanel(tk.Frame):
         self._draw()
 
     def _on_panel_resize(self, event):
-        """窄窗口改成「上图下表」上下排：并排时表格要 450px 才放得下 8 列，
-        1000px 窗口里留给图的就不到 300px，图会挤成一条。"""
+        """窄窗口改成「上图下表」上下排。"""
         if event.width < 120:
             return
-        mode = "stack" if event.width < 900 else "side"
+        mode = "stack" if event.width < 980 else "side"
         if mode == self._mode:
             return
         self._mode = mode
         self._right.pack_forget()
         self._left.pack_forget()
         if mode == "stack":
-            self._right.configure(width=1, height=252)
+            self._right.configure(width=1, height=318)
             self._right.pack(side=tk.BOTTOM, fill=tk.X)
             self._left.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         else:
-            self._right.configure(width=452, height=1)
+            self._right.configure(width=self._right_w, height=1)
             self._right.pack(side=tk.RIGHT, fill=tk.Y)
             self._left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self._right_w = 452
 
     def _on_canvas_resize(self, event):
-        """窄画布加大左边距，否则 -2000 这种刻度会被切掉。
-
-        画布矮的时候（上下排布局）两张图不再叠着放，改成左右并排：
-        叠着放时下图的 100px 会被压成 30px，刻度全糊在一起。
-        """
         w, h = event.width, event.height
         if w < 120 or h < 60:
             return
-        if self._cv_w is not None and abs(w - self._cv_w) < 24 \
-                and abs(h - (self._cv_h or 0)) < 24:
+        if (self._cv_w is not None and abs(w - self._cv_w) < 24
+                and abs(h - (self._cv_h or 0)) < 24):
             return
         self._cv_w, self._cv_h = w, h
-        if h < 330 and w > 420:
-            self.ax_curve.set_position([0.070, 0.155, 0.560, 0.745])
-            self.ax_hist.set_position([0.742, 0.155, 0.240, 0.745])
-        else:
-            left = 0.135 if w < 560 else 0.090
-            self.ax_curve.set_position([left, 0.345, 0.985 - left, 0.575])
-            self.ax_hist.set_position([left, 0.085, 0.985 - left, 0.175])
         self._draw()
+
+    def _layout(self):
+        """按画布宽高摆三张图：上曲线；下左拐角分布、下右各块拐角。"""
+        w = self._cv_w or 0
+        h = self._cv_h or 0
+        if w <= 0 or h <= 0:
+            return
+        if h < 340:
+            self.ax_curve.set_position([0.065, 0.155, 0.555, 0.77])
+            self.ax_hist.set_position([0.675, 0.565, 0.315, 0.36])
+            self.ax_scatter.set_position([0.675, 0.155, 0.315, 0.36])
+            self._scatter_on = True
+        elif w < 560:
+            left = 0.145
+            self.ax_curve.set_position([left, 0.40, 0.985 - left, 0.55])
+            self.ax_hist.set_position([left, 0.085, 0.985 - left, 0.19])
+            self._scatter_on = False
+        else:
+            left = 0.085
+            self.ax_curve.set_position([left, 0.40, 0.985 - left, 0.55])
+            self.ax_hist.set_position([left, 0.085, 0.50, 0.19])
+            self.ax_scatter.set_position([0.625, 0.085, 0.355, 0.19])
+            self._scatter_on = True
 
     def _build_table(self, parent):
         head = tk.Frame(parent, bg="#fafafa")
-        head.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(6, 3))
+        head.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(6, 1))
         tk.Label(head, text="逐块结果", bg="#fafafa", fg="#333333",
                  font=(UI_FONT, 9, "bold")).pack(side=tk.LEFT)
-        # 状态挂在这行：第二行在 1000px 窗口里已经排满，放不下
+        self.status_var = tk.StringVar(value="")
         self._status_lbl = tk.Label(head, textvariable=self.status_var,
-                                    bg="#fafafa", fg="#666666",
-                                    font=(UI_FONT, 8))
-        self._status_lbl.pack(side=tk.LEFT, padx=(10, 4))
+                                    bg="#fafafa", fg="#666666", font=(UI_FONT, 8))
+        self._status_lbl.pack(side=tk.LEFT, padx=(8, 4))
         self._cnt_lbl = tk.Label(head, text="", bg="#fafafa", fg="#777777",
                                  font=(UI_FONT, 8))
         self._cnt_lbl.pack(side=tk.RIGHT)
-        ToolTip(self._cnt_lbl,
-                "通过率 · 当前列表行数 / 有效块数。\n"
-                "鼠标点在表格里按 ↑↓ 就能逐条看波形。\n"
-                "通过率会略低于下方分布的「角度达标」——另外两条判据还会再剔一点。")
+        ToolTip(self._cnt_lbl, "当前列表行数 / 本文件总块数。")
+
+        # 分类统计（对应参考脚本「统计」页的类别表：个数 / 占比 / 拐角中位 / 峰值中位）
+        self.sum_var = tk.StringVar(value="")
+        self._sum_lbl = tk.Label(parent, textvariable=self.sum_var, bg="#fafafa",
+                                 fg="#333333", font=(UI_FONT, 8), justify="left",
+                                 anchor="w")
+        self._sum_lbl.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 3))
+
+        # 不良波形快查
+        bad = tk.Frame(parent, bg="#fafafa")
+        bad.pack(side=tk.TOP, fill=tk.X, padx=6, pady=(0, 3))
+        tk.Label(bad, text="不良快查", bg="#fafafa", fg="#333333",
+                 font=(UI_FONT, 8)).pack(side=tk.LEFT)
+        self.inc_mid_var = tk.BooleanVar(value=False)
+        chk_mid = ttk.Checkbutton(bad, text="含一般", variable=self.inc_mid_var,
+                                  command=self._rebuild_bad)
+        chk_mid.pack(side=tk.LEFT, padx=(4, 4))
+        ToolTip(chk_mid, "勾上：把「一般」也列入不良波形快查下拉。")
+        # 先 pack 的靠最右：› 在右、‹ 在它左边
+        self._bad_next = ttk.Button(bad, text="›", width=2, style="GV.TButton",
+                                    command=lambda: self._step_bad(1))
+        self._bad_next.pack(side=tk.RIGHT)
+        self._bad_prev = ttk.Button(bad, text="‹", width=2, style="GV.TButton",
+                                    command=lambda: self._step_bad(-1))
+        self._bad_prev.pack(side=tk.RIGHT, padx=(0, 2))
+        self.bad_list_var = tk.StringVar(value="")
+        self.bad_list_cb = ttk.Combobox(bad, textvariable=self.bad_list_var,
+                                        state="readonly", values=())
+        self.bad_list_cb.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        self.bad_list_cb.bind("<<ComboboxSelected>>", self._on_bad_selected)
+        ToolTip(self.bad_list_cb,
+                "误触发 + 不良好的块汇总在这里，选一条直接跳到对应块看曲线；\n"
+                "‹ › 逐条走，「含一般」勾上后「一般」也列进来。")
 
         # 导航栏先 pack 到底部：后 pack 的话父框架高度不够时会被表格挤没
         nav = tk.Frame(parent, bg="#fafafa")
-        nav.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=6)
+        nav.pack(side=tk.BOTTOM, fill=tk.X, padx=6, pady=5)
         ttk.Button(nav, text="‹ 上一条", width=8, style="GV.TButton",
                    command=lambda: self._step(-1)).pack(side=tk.LEFT)
         ttk.Button(nav, text="下一条 ›", width=8, style="GV.TButton",
@@ -325,23 +526,28 @@ class FilterPanel(tk.Frame):
                        command=self._jump_cur)
         b.pack(side=tk.RIGHT)
         ToolTip(b, "跳到「波形」页看这一块的原始波形（双击表格行也可以）。")
+        bx = ttk.Button(nav, text="导出 CSV", width=8, style="GV.TButton",
+                        command=self._export_csv)
+        bx.pack(side=tk.RIGHT, padx=(0, 4))
+        ToolTip(bx, "导出逐块指标：类别、通道、拐角、单调比、峰值、各区间阈值计数。")
 
         box = tk.Frame(parent, bg="#fafafa")
         box.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=6)
         box.rowconfigure(0, weight=1)
         box.columnconfigure(0, weight=1)
-        cols = ("n", "pt", "sm", "run", "pre", "wid", "bo", "res")
-        heads = ("#", "测点", "第几次", "调平", "前段", "沿点", "激增×", "结论")
-        widths = (46, 42, 50, 42, 52, 44, 54, 50)
+        cols = ("n", "pt", "sm", "cls", "chan", "ang", "peak")
+        heads = ("#", "测点", "次", "类别", "通道", "拐角°", "峰值")
+        widths = (38, 40, 26, 54, 96, 46, 54)
         self.tree = ttk.Treeview(box, columns=cols, show="headings", height=6)
         for c, h, w in zip(cols, heads, widths):
             self.tree.heading(c, text=h)
-            # 「结论」列吃掉多余宽度：上下排布局时表格会拉到 850px，
-            # 全固定宽的话右边留一大片空表头
-            self.tree.column(c, width=w, minwidth=40, anchor="center",
-                             stretch=(c == "res"))
-        self.tree.tag_configure("odd", background="#fbfbfb")
-        self.tree.tag_configure("bad", background="#fdecec")
+            self.tree.column(c, width=w, minwidth=26, anchor="center",
+                             stretch=(c == "chan"))
+        # 类别底色（与参考脚本的 QBrush 一致），选中的行用金色标出来
+        self.tree.tag_configure("c_good", background=CLASS_COLORS[CLASS_GOOD])
+        self.tree.tag_configure("c_mid", background=CLASS_COLORS[CLASS_MID])
+        self.tree.tag_configure("c_mis", background=CLASS_COLORS[CLASS_MISFIRE])
+        self.tree.tag_configure("c_bad", background=CLASS_COLORS[CLASS_BAD])
         self.tree.tag_configure("sel", background="#ffe9a8")
         sbv = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
         sbh = ttk.Scrollbar(box, orient="horizontal", command=self.tree.xview)
@@ -351,484 +557,516 @@ class FilterPanel(tk.Frame):
         sbh.grid(row=1, column=0, sticky="ew")
         self.tree.bind("<<TreeviewSelect>>", self._on_row_pick)
         self.tree.bind("<Double-1>", lambda ev: self._jump_cur())
-        # ↑↓ 在左侧列表里逐条走，右边曲线跟着换（接管默认绑定，顺便滚动到可见）
+        # ↑↓ 逐条走，右边曲线跟着换（接管默认绑定，顺便滚动到可见）
         self.tree.bind("<Up>", lambda e: self._key_step(-1))
         self.tree.bind("<Down>", lambda e: self._key_step(1))
         self.tree.bind("<Prior>", lambda e: self._key_step(-10))
         self.tree.bind("<Next>", lambda e: self._key_step(10))
 
-    # ---------------- 扫描 / 计算 ----------------
+    # ======================================================================
+    # 判据曲线下拉 / 表达式
+    # ======================================================================
 
-    def on_show(self):
-        """切到本页 / 换文件时调用。"""
-        log = getattr(self.viewer, "log", None)
-        # 默认 az 不一定有（只有 ay 的逐帧加速度 CSV 等）→ 换成本文件第一路
-        chans = list(getattr(log, "imu_channels", None) or [])
-        if chans and self.chan_var.get() not in chans:
-            try:
-                self.chan_var.set(chans[0])
-            except tk.TclError:
-                pass
-        path = getattr(log, "path", "") or ""
-        if path != self._path:
-            self.scan(force=True)
-        elif not self.ok.any():
-            self.scan(force=True)
+    def _rebuild_choices(self, log):
+        """按本文件实际有的通道过滤预设公式，重建下拉列表。"""
+        avail = [c for c in (getattr(log, "imu_channels", None) or [])
+                 if c in IMU_CHANNELS] if log is not None else []
+        availset = set(avail)
+        prev_avail_empty = not self._choices_avail
+
+        def ok_expr(expr):
+            need = {CANON_TO_SHORT[a] for a in expr_axes(expr)}
+            return bool(need) and need <= availset
+
+        items = []
+        for label, expr in PRESET_FORMULAS:
+            if expr == ENVELOPE_EXPR:
+                if {"accel_x", "accel_y", "accel_z"} <= availset:
+                    items.append((label, expr))
+            elif ok_expr(expr):
+                items.append((label, expr))
+        covered = set()
+        for _lbl, expr in items:
+            ax = expr_axes(expr)
+            if len(ax) == 1:
+                covered |= {CANON_TO_SHORT[a] for a in ax}
+        synth = []
+        for short in [c for c in ("az", "ay", "ax", "gz", "gy", "gx")
+                      if c in availset and c not in covered]:
+            tag = " (默认)" if (not items and not synth) else ""
+            synth.append(("%s 平方%s" % (short, tag),
+                          "(%s - halfmean(%s))^2" % (short, short)))
+            synth.append(("%s 差分平方 sma2" % short,
+                          "sma(diff(%s)^2, 2)" % short))
+            synth.append(("%s 差分平方 sma3" % short,
+                          "sma(diff(%s)^2, 3)" % short))
+        # 参考脚本的预设优先（az 在时默认就是 accel_z 平方）；缺失通道的补充公式排后面；
+        # 一个参考预设都用不上时才让补充公式排第一（如只有 ay 的逐帧加速度 CSV）。
+        items = (synth + items) if not items else (items + synth)
+        chains = []
+        for label, chain in FALLBACK_PRESETS.items():
+            if all(ok_expr(expr) for _n, expr in chain):
+                chains.append((label, chain))
+
+        self._preset_expr = {lbl: expr for lbl, expr in items}
+        self._chain_map = {lbl: chain for lbl, chain in chains}
+        if availset:
+            labels = ([CALC_SYNC_LABEL]
+                      + [lbl for lbl, _e in items]
+                      + [lbl for lbl, _c in chains]
+                      + [CUSTOM_CHAIN_LABEL, CUSTOM_LABEL])
+        else:
+            labels = [CUSTOM_LABEL]
+        self.curve_cb.configure(values=labels)
+
+        prev = self.curve_var.get()
+        need_default = (not labels or prev not in labels
+                        or prev_avail_empty or not self._choice_ready)
+        if need_default:
+            pick = labels[0]
+            self.curve_var.set(pick)
+            self._set_expr_for_label(pick)
+        self._choices_avail = availset
+        self._choice_ready = True
+
+    def _label_text(self, label):
+        """该下拉项对应的表达式文本；「自定义 / 自定义链」返回 None（以框里为准）。"""
+        if label == CALC_SYNC_LABEL:
+            if self._calc_spec is None:
+                self._calc_spec = _calc_formula_spec(self.viewer)
+            return self._calc_spec.expr or ""
+        if label in self._preset_expr:
+            return self._preset_expr[label]
+        if label in self._chain_map:
+            return "; ".join(e for _n, e in self._chain_map[label])
+        return None
+
+    def _set_expr_for_label(self, label):
+        """下拉换项时把表达式框刷成该项的公式（计算页模式就显示计算页当前公式）。"""
+        if label == CALC_SYNC_LABEL:
+            self._calc_spec = _calc_formula_spec(self.viewer)
+            self.expr_var.set(self._calc_spec.expr or "")
+            return
+        txt = self._label_text(label)
+        if txt is not None:
+            self.expr_var.set(txt)
+
+    def _on_curve_selected(self, _ev=None):
+        label = self.curve_var.get()
+        self._set_expr_for_label(label)
+        self.scan(force=True)
+
+    def _on_expr_edited(self, _ev=None):
+        """手改表达式：与当前下拉项的公式不同了才切到「自定义」。
+
+        只是点进框里按方向键 / 没改动文字时不切走；回退链模式保留标签，
+        点「应用」才生效。
+        """
+        label = self.curve_var.get()
+        exp = self._label_text(label)
+        if exp is None:
+            return
+        if self.expr_var.get().strip() == (exp or "").strip():
+            return
         try:
-            self.tree.focus_set()      # 进页面就能直接按 ↑↓ 逐条看
+            self.curve_var.set(CUSTOM_LABEL)
         except tk.TclError:
             pass
 
+    def _apply_expr(self):
+        label = self.curve_var.get()
+        if label == CALC_SYNC_LABEL:
+            spec = _calc_formula_spec(self.viewer)
+            cur = self.expr_var.get().strip()
+            if not spec.error and cur == (spec.expr or "").strip():
+                self._calc_spec = spec
+                self.scan(force=True)      # 只是重新读一遍计算页公式
+                return
+            self.curve_var.set(CUSTOM_LABEL)   # 框里被改成别的了 → 按自定义算
+            self.scan(force=True)
+            return
+        if label in self._chain_map:
+            self.curve_var.set(CUSTOM_CHAIN_LABEL)
+        elif label not in (CUSTOM_LABEL, CUSTOM_CHAIN_LABEL):
+            self.curve_var.set(CUSTOM_LABEL)
+        self.scan(force=True)
+
+    def _active_chain(self):
+        """当前判据曲线 / 回退链：[(通道名, 表达式), …]。"""
+        label = self.curve_var.get()
+        if label == CALC_SYNC_LABEL:
+            spec = self._calc_spec or _calc_formula_spec(self.viewer)
+            return [(CALC_CHANNEL_NAME, spec.expr or spec.error or "")]
+        if label in self._chain_map:
+            return [tuple(x) for x in self._chain_map[label]]
+        if label == CUSTOM_CHAIN_LABEL:
+            parts = [p.strip() for p in self.expr_var.get().split(";") if p.strip()]
+            if not parts:
+                return [("自定义", self.expr_var.get().strip())]
+            return [("第%d路" % (i + 1), p) for i, p in enumerate(parts)]
+        if label in self._preset_expr:
+            return [(_short_name(label), self._preset_expr[label])]
+        return [("自定义", self.expr_var.get().strip())]
+
+    # ======================================================================
+    # 参数
+    # ======================================================================
+
+    def _tail(self):
+        try:
+            t = int(float(self.tail_var.get()))
+        except (TypeError, ValueError, tk.TclError):
+            t = 64
+        return max(8, min(t, 100000))
+
+    def _judge_cfg(self):
+        def _f(var, dflt, lo=None, hi=None):
+            try:
+                v = float(var.get())
+            except (TypeError, ValueError, tk.TclError):
+                v = dflt
+            if not np.isfinite(v):
+                v = dflt
+            if lo is not None:
+                v = max(lo, v)
+            if hi is not None:
+                v = min(hi, v)
+            return v
+        return JudgeConfig(
+            good_angle=_f(self.good_var, 75.0, 0.0, 180.0),
+            bad_angle=_f(self.badang_var, 60.0, 0.0, 180.0),
+            mono_min=_f(self.mono_var, 0.90, 0.0, 1.0),
+            threshold20=_f(self.thr20_var, 20000.0, 0.0),
+            threshold30=_f(self.thr30_var, 30000.0, 0.0),
+            count20_min=int(_f(self.cnt20_var, 5, 0)),
+            count30_min=int(_f(self.cnt30_var, 2, 0)),
+            region_mis=self._region_map.get(self.region_mis_var.get(), REGION_ALL),
+            region_bad=self._region_map.get(self.region_bad_var.get(), REGION_KNEE),
+            tail_window=int(_f(self.tailwin_var, 8, 1)),
+        )
+
+    def _on_scan_param(self, _ev=None):
+        """尾段点数变了：要重读曲线（合并短时间内的连点）。"""
+        self._schedule_scan()
+
+    def _on_judge_param(self, _ev=None):
+        """判据参数变了：不用重读数据，只对缓存的曲线重新分类。"""
+        self._schedule_reanalyze()
+
+    def _on_lock_toggle(self):
+        self._schedule_reanalyze()
+
+    def _schedule_scan(self):
+        if self._job_scan is not None:
+            try:
+                self.after_cancel(self._job_scan)
+            except Exception:          # noqa: BLE001
+                pass
+        self._job_scan = self.after(180, self._scan_now)
+
+    def _scan_now(self):
+        self._job_scan = None
+        self.scan(force=False)
+
+    def _schedule_reanalyze(self):
+        if self._job_re is not None:
+            try:
+                self.after_cancel(self._job_re)
+            except Exception:          # noqa: BLE001
+                pass
+        self._job_re = self.after(120, self._reanalyze_now)
+
+    def _reanalyze_now(self):
+        self._job_re = None
+        if self._routes:
+            self._reanalyze()
+
+    # ======================================================================
+    # 扫描 / 计算
+    # ======================================================================
+
     def _log(self):
         log = getattr(self.viewer, "log", None)
-        if log is None:
+        if log is None or not getattr(log, "blocks", None):
             return None
-        if not getattr(log, "blocks", None):
+        if not (getattr(log, "imu_channels", None) or []):
             return None
-        if getattr(log, "fmt", "") not in ("probe", "imu_csv", "yraw_csv"):
-            return None
-        chans = getattr(log, "imu_channels", None) or []
-        if self.chan_var.get() not in chans:
+        fmt = getattr(log, "fmt", "") or ""
+        if fmt and fmt not in ("probe", "presbuf", "imu_csv", "yraw_csv", "merge", "grid"):
             return None
         return log
 
-    def _params(self):
-        def _i(var, dflt):
-            try:
-                return max(2, int(float(var.get())))
-            except (TypeError, ValueError, tk.TclError):
-                return dflt
-        return (self.chan_var.get(), _i(self.base_var, 32),
-                _i(self.tail_var, 64), _i(self.k_var, 4))
+    def _calc_mode(self):
+        return self.curve_var.get() == CALC_SYNC_LABEL
 
-    def _on_param(self, _ev=None):
-        """参数变了：基线窗 / 尾段要重扫，斜率点数只重算判据。"""
+    def on_show(self):
+        """切到本页 / 换文件时调用。"""
         log = self._log()
-        if log is None:
+        path = getattr(getattr(self.viewer, "log", None), "path", "") or ""
+        calc_changed = False
+        if self._calc_mode() and log is not None:
+            # 「计算页公式 (同步)」：计算页刚改过公式 / 自动频点陷波，回来就重扫
+            spec = _calc_formula_spec(self.viewer)
+            calc_changed = (self._calc_spec is None
+                            or spec.key() != self._calc_spec.key())
+        if (log is not self._log_obj or path != self._path
+                or not self._routes or calc_changed):
             self.scan(force=True)
-            return
-        ch, base, tail, _k = self._params()
-        if self._sig is not None and self._sig[:3] == (ch, base, tail):
-            self._refilter()
         else:
-            self.scan(force=True)
+            self._refresh_calc_text()
+        try:
+            self.tree.focus_set()       # 进页面就能直接按 ↑↓ 逐条看
+        except tk.TclError:
+            pass
+
+    def _refresh_calc_text(self):
+        """「计算页公式」模式下把表达式框刷成计算页当前公式（只显示，不重扫）。"""
+        if not self._calc_mode():
+            return
+        spec = _calc_formula_spec(self.viewer)
+        self._calc_spec = spec
+        txt = spec.expr or ""
+        if self.expr_var.get() != txt:
+            self.expr_var.set(txt)
 
     def scan(self, force=False):
-        log = self._log()
-        self._path = getattr(getattr(self.viewer, "log", None), "path", "")
-        if log is None:
-            self._sig = None
-            self.Y = np.empty((0, 64))
-            self.ok = np.zeros(0, dtype=bool)
-            self.slope = self.peak = self.prer = self.endr = np.zeros(0)
-            self.ang = np.zeros(0)
-            self.boost = np.zeros(0)
-            self.sh = np.ones(0)
-            self.width = np.zeros(0, dtype=int)
-            self.passed = np.zeros(0, dtype=bool)
-            self._pass_list = []
-            self._view_list = []
-            self._view_set = set()
-            self._sel_idx = None
+        if self._job_scan is not None:
             try:
-                self.tree.delete(*self.tree.get_children())
-                self._cnt_lbl.configure(text="")
-            except tk.TclError:
+                self.after_cancel(self._job_scan)
+            except Exception:          # noqa: BLE001
                 pass
-            self.status_var.set("需 probe / IMU CSV 日志且有 az")
-            self._draw()
+            self._job_scan = None
+        log = self._log()
+        path = getattr(getattr(self.viewer, "log", None), "path", "") or ""
+        if log is not self._log_obj:
+            # 换文件（或从无到有）：按新文件的通道重建下拉，清掉上一份的选择
+            self._rebuild_choices(log)
+            self._sel_idx = None
+            self._sig = None
+            self._routes = []
+            self.results = []
+        self._log_obj = log
+        self._path = path
+        if log is None:
+            self._calc_spec = None
+            self._clear_no_log()
             return
-        ch, base, tail, _k = self._params()
-        self.status_var.set("扫描中 %d 块…" % log.n_blocks)
-        self.update_idletasks()
-        t0 = time.time()
-        self.Y, self.ok = scan_az_tails(log, ch, base, tail)
-        self._sig = (ch, base, tail, tail)
-        self._scan_ms = int((time.time() - t0) * 1000)
-        self._sel_idx = None
-        self._refilter()
-
-    def _limits(self):
-        """读三条判据的限值，解析失败按「不判」处理。"""
-        def _f(var, dflt):
-            try:
-                return float(var.get())
-            except (TypeError, ValueError, tk.TclError):
-                return dflt
-        # 前段是上限（1.0 = 不判），上升沿是上限（>=64 = 不判），激增是下限（0 = 不判）
-        return _f(self.pre_var, 1.0), _f(self.w_var, 64.0), _f(self.boost_var, 0.0)
-
-    def _refilter(self, _ev=None):
-        self._job = None
-        if not self.ok.any():
-            return
-        _ch, _base, _tail, k = self._params()
-        (self.slope, self.peak, self.prer, self.endr,
-         self.ang, self.boost, self.sh, self.width) = tail_features(self.Y, k)
-        mode = self.mode_var.get()
-        if mode in self.PCT:
-            v = self.ang[self.ok]
-            v = v[np.isfinite(v)]
-            self.th = float(np.percentile(v, self.PCT[mode])) if v.size else 0.0
-            self.th_sp.state(["disabled"])
-            self._sync_th(self.th)
+        calc_mode = self._calc_mode()
+        tail = self._tail()
+        if calc_mode:
+            # 默认口径：直接拿「计算」页的当前公式算判据曲线（与统计页同一公式）
+            spec = _calc_formula_spec(self.viewer)
+            self._calc_spec = spec
+            if self.expr_var.get().strip() != (spec.expr or "").strip():
+                self.expr_var.set(spec.expr or "")
+            chain = [(CALC_CHANNEL_NAME, spec.expr or "")]
+            sig = (path, CALC_SYNC_LABEL, spec.key(), tail)
         else:
-            self.th_sp.state(["!disabled"])
-            try:
-                self.th = float(self.th_var.get())
-            except (TypeError, ValueError):
-                self.th = 0.0
-            self._sync_th(self.th)
-        pre_lim, w_lim, boost_lim = self._limits()
+            self._calc_spec = None
+            chain = self._active_chain()
+            sig = (path, tuple(chain), tail)
+        if not force and sig == self._sig and self._routes:
+            return
+        self._sig = sig
+        self.status_var.set("扫描中 %d 块…" % log.n_blocks)
+        try:
+            self.update_idletasks()
+        except tk.TclError:
+            pass
+        t0 = time.time()
+        try:
+            if calc_mode:
+                self._routes = evaluate_blocks_calc(log, spec, tail)
+            else:
+                self._routes = evaluate_blocks(log, chain, tail)
+        except Exception as exc:        # noqa: BLE001 - 不让一次扫描把页面炸掉
+            self._routes = []
+            self.results = []
+            self._sig = None
+            self._clear_no_log(msg="扫描失败：%s" % exc)
+            return
+        self._scan_ms = int((time.time() - t0) * 1000)
+        if self._sel_idx is not None and self._sel_idx >= log.n_blocks:
+            self._sel_idx = None
+        self.status_var.set("%d 块 · %.2fs" % (log.n_blocks, time.time() - t0))
+        self._reanalyze()
 
-        ones = np.ones(self.ok.shape, dtype=bool)
-        cond_pre = (self.prer <= pre_lim) if pre_lim < 1.0 else ones
-        cond_w = (self.width <= w_lim) if w_lim < 64 else ones
-        cond_boost = (self.boost >= boost_lim) if boost_lim > 0 else ones
-        self.passed = (cond_pre & cond_w & cond_boost
-                       & (self.ang >= self.th) & self.ok)
-        self._pass_list = np.flatnonzero(self.passed).tolist()
-        self._fill_tree()
+    def _clear_no_log(self, msg=None):
+        if msg is None:
+            root = getattr(self.viewer, "log", None)
+            if root is None:
+                msg = "未打开日志"
+            elif not getattr(root, "blocks", None):
+                msg = "这份日志没有采集块"
+            elif not (getattr(root, "imu_channels", None) or []):
+                msg = "这份日志里没有 IMU 通道数据，无法做波形评价"
+            else:
+                msg = ("筛选页（波形评价）需要 probe / presbuf / IMU 实时采集 CSV /\n"
+                       "逐帧加速度 CSV 日志")
+        self._empty_msg = msg
+        self._routes = []
+        self.results = []
+        self._used = {}
+        self._rows = []
+        self._bad_rows = [None]
+        self._bad_vals = []
+        self._in_tree_ops = True
+        try:
+            self.tree.delete(*self.tree.get_children())
+            self.bad_list_cb.configure(values=())
+            self.bad_list_var.set("")
+            self._cnt_lbl.configure(text="")
+        except tk.TclError:
+            pass
+        finally:
+            self._in_tree_ops = False
+        try:
+            self.sum_var.set("")
+            self.status_var.set("")
+        except tk.TclError:
+            pass
         self._draw()
 
-    # ---------------- 阈值控件联动 ----------------
-
-    def _sync_th(self, deg):
-        """把角度值同时写进数字框和滑块，且不触发回调。
-
-        tk.Scale.set() 也会走 command，所以记下这次同步的值：_on_scale 里
-        发现「新值就是刚才写进去的值」就当程序回填，不切手动。
-        """
-        self._sync = True
-        self._last_sync = round(deg, 3)
-        try:
-            self.th_var.set("%.1f" % deg)
-            self.th_scale.set(deg)
-        finally:
-            self._sync = False
-
-    def _to_manual(self):
-        if self.mode_var.get() in self.PCT:
-            self.mode_var.set("手动")
-            self.th_sp.state(["!disabled"])
-
-    def _on_scale(self, val):
-        """拖滑块：立刻切手动，0.15 秒后再重筛（拖动中重建表格会卡）。"""
-        if self._sync:
+    def _reanalyze(self):
+        """按当前判据参数对缓存的曲线重新分类（很快，不用重读数据）。"""
+        if not self._routes:
             return
-        try:
-            deg = float(val)
-        except (TypeError, ValueError):
-            return
-        if abs(deg - self._last_sync) < 0.05 and self.mode_var.get() in self.PCT:
-            return                     # 自动模式的回填，不是人拖的
-        self._last_sync = deg
-        self._to_manual()
-        self._sync = True
-        try:
-            self.th_var.set("%.1f" % deg)
-        finally:
-            self._sync = False
-        if self._job is not None:
-            try:
-                self.after_cancel(self._job)
-            except Exception:
-                pass
-        self._job = self.after(150, self._refilter)
+        cfg = self._judge_cfg()
+        results, used = classify_blocks(self._routes, cfg, bool(self.lock_var.get()))
+        self.results = results
+        self._used = used
+        n = len(results)
+        if n and (self._sel_idx is None or not (0 <= self._sel_idx < n)):
+            self._sel_idx = 0
+        elif not n:
+            self._sel_idx = None
+        self._update_summary()
+        self._fill_tree()
+        self._rebuild_bad()
+        self._draw()
 
-    def _on_th_entry(self, _ev=None):
-        """直接在数字框里填角度。值没变（只是失焦）就不动模式。"""
-        if self._sync:
-            return
+    def _meta(self, i):
+        log = getattr(self.viewer, "log", None)
         try:
-            deg = float(self.th_var.get())
-        except (TypeError, ValueError):
-            return
-        if abs(deg - self.th) < 0.05:
-            return
-        self._to_manual()
-        self._last_sync = deg
-        self._sync = True
-        try:
-            self.th_scale.set(deg)
-        finally:
-            self._sync = False
-        self._refilter()
+            return log.block_meta(i)
+        except Exception:               # noqa: BLE001
+            return {}
 
-    def _on_threshold_mode(self, _ev=None):
-        self._refilter()
+    # ======================================================================
+    # 表格
+    # ======================================================================
 
-    # ---------------- 表格 ----------------
-
-    def _reason(self, i):
-        pre_lim, w_lim, boost_lim = self._limits()
-        if boost_lim > 0 and self.boost[i] < boost_lim:
-            return "无激增"
-        if pre_lim < 1.0 and self.prer[i] > pre_lim:
-            return "前段脏"
-        if w_lim < 64 and self.width[i] > w_lim:
-            return "上升沿长"
-        if self.ang[i] < self.th:
-            return "角度低"
-        return "通过"
+    @staticmethod
+    def _tag_of(label):
+        return {CLASS_GOOD: "c_good", CLASS_MID: "c_mid",
+                CLASS_MISFIRE: "c_mis", CLASS_BAD: "c_bad"}.get(label, "c_mid")
 
     def _fill_tree(self):
-        if self._sig is None:
-            return
-        pre_lim, w_lim, _bl = self._limits()
-        log = getattr(self.viewer, "log", None)
-        if log is None or not getattr(log, "blocks", None):
+        res = self.results
+        self._rows = []
+        self._in_tree_ops = True
+        try:
             self.tree.delete(*self.tree.get_children())
+            if not res:
+                self._cnt_lbl.configure(text="")
+                return
+            rows = list(range(len(res)))
+            clipped = len(rows) > self._VIEW_MAX
+            if clipped:
+                rows = rows[:self._VIEW_MAX]
+            self._rows = rows
+            for i in rows:
+                r = res[i]
+                b = self._meta(i)
+                m = r.metrics
+                ang = ("%.1f" % m.angle) if (m is not None and m.ok) else "—"
+                pk = ("%.0f" % m.peak) if (m is not None and m.ok) else "—"
+                tags = [self._tag_of(r.label)]
+                if i == self._sel_idx:
+                    tags.append("sel")
+                self.tree.insert("", "end", iid=str(i), tags=tuple(tags), values=(
+                    str(i + 1), str(b.get("point", "")), str(b.get("sample", "")),
+                    r.label, _short_name(r.channel), ang, pk))
+            self._cnt_lbl.configure(
+                text="%d 条 / 共 %d%s" % (len(rows), len(res), "（截断）" if clipped else ""))
+            if self._sel_idx is not None and self.tree.exists(str(self._sel_idx)):
+                self.tree.selection_set(str(self._sel_idx))
+                self.tree.see(str(self._sel_idx))
+        finally:
+            self._in_tree_ops = False
+
+    def _set_sel(self, idx, see=True, draw=True):
+        if idx is None or not (0 <= idx < len(self.results)):
             return
-        if self.slope.size != self.ok.size or not self.ok.any():
-            self.tree.delete(*self.tree.get_children())
-            self._cnt_lbl.configure(text="")
+        old = self._sel_idx
+        if old == idx:
+            self._sync_bad_var(idx)
+            if draw:
+                self._draw()
             return
-        view = self.view_var.get()
-        if view == "只看坏":
-            rows = np.flatnonzero(self.ok & ~self.passed)
-        elif view == "只看通过":
-            rows = np.flatnonzero(self.passed)
-        else:
-            rows = np.flatnonzero(self.ok)
-        clipped = rows.size > self._VIEW_MAX
-        if clipped:
-            rows = rows[:self._VIEW_MAX]
-        self._view_list = rows.tolist()
-        self._view_set = set(self._view_list)
-        items = []
-        for n, i in enumerate(rows):
-            b = log.block_meta(int(i))
-            res = self._reason(int(i))
-            items.append((str(i), (
-                "%d" % (i + 1), "%d" % b.get("point", 0),
-                "%d" % b.get("sample", 0),
-                ("%d" % b["run"]) if b.get("run") else "—",
-                "%.3f" % self.prer[i],
-                "%d" % self.width[i],
-                ("%.0f" if self.boost[i] >= 10 else "%.1f") % self.boost[i],
-                res),
-                ("odd",) if n % 2 else (), res != "通过"))
-        self.tree.delete(*self.tree.get_children())
-        for iid, vals, tags, bad in items:
-            self.tree.insert("", "end", iid=iid, values=vals,
-                             tags=(tags + ("bad",) if bad else tags))
-        npass = int(self.passed.sum())
-        nok = int(self.ok.sum())
-        pct = 100.0 * npass / max(nok, 1)
-        self._cnt_lbl.configure(
-            text="%d 条 / 共 %d%s"
-            % (len(self._view_list), nok, "（截断）" if clipped else ""))
-        if pre_lim < 1.0 or w_lim < 64:
-            self.status_var.set("通过 %.1f%% · 前段≤%.2f 沿≤%d点"
-                                % (pct, pre_lim, int(w_lim)))
-        else:
-            self.status_var.set("通过 %.1f%%" % pct)
+        self._sel_idx = idx
+        self._in_tree_ops = True
+        try:
+            for j, on in ((old, False), (idx, True)):
+                if j is None or not (0 <= j < len(self.results)):
+                    continue
+                iid = str(j)
+                if not self.tree.exists(iid):
+                    continue
+                tags = [self._tag_of(self.results[j].label)]
+                if on:
+                    tags.append("sel")
+                self.tree.item(iid, tags=tuple(tags))
+            if self.tree.exists(str(idx)):
+                self.tree.selection_set(str(idx))
+                if see:
+                    self.tree.see(str(idx))
+        finally:
+            self._in_tree_ops = False
+        self._sync_bad_var(idx)
+        if draw:
+            self._draw()
 
     def _on_row_pick(self, _ev=None):
-        if self._in_draw:
+        if self._in_tree_ops:
             return
         sel = self.tree.selection()
         if not sel:
             return
         try:
-            self._sel_idx = int(sel[0])
+            idx = int(sel[0])
         except ValueError:
             return
         try:
-            self.tree.focus_set()      # 点完一行就能直接用 ↑↓
+            self.tree.focus_set()       # 点完一行就能直接用 ↑↓
         except tk.TclError:
             pass
-        self._draw()
+        self._set_sel(idx, see=False)
         if self.jump_var.get():
             self._jump_cur()
 
-    # ---------------- 图 ----------------
-
-    def _draw(self):
-        self.ax_curve.clear()
-        self.ax_hist.clear()
-        if self.slope.size == 0 or not self.ok.any():
-            for ax in (self.ax_curve, self.ax_hist):
-                ax.set_xticks([])
-                ax.set_yticks([])
-            self.ax_curve.set_title("这份日志里没有可用的 az 数据\n"
-                                    "（筛选页需要 probe 或 IMU CSV 日志）", fontsize=9)
-            self.canvas.draw_idle()
+    def _step(self, d):
+        """在当前表格里前后走，d 可以是 ±1 或 ±10。"""
+        lst = self._rows
+        if not lst:
             return
-
-        # 上：选中块的 64 点曲线 + 末端拟合线
-        i = self._sel_idx
-        if i is None or not self.ok[i] or i not in self._view_set:
-            if self._view_list:
-                i = self._view_list[0]
-            elif self._pass_list:
-                i = self._pass_list[0]
-            else:
-                i = int(np.flatnonzero(self.ok)[0])
-            self._sel_idx = i
-            # 列表和选中项脱节时同步一下，否则 ↑↓ 起点不对
-            try:
-                if self.tree.exists(str(i)):
-                    self._in_draw = True
-                    self.tree.selection_set(str(i))
-                    self.tree.see(str(i))
-            except tk.TclError:
-                pass
-            finally:
-                self._in_draw = False
-        y = self.Y[i]
-        n = y.size
-        pre_lim, w_lim, _bl = self._limits()
-        x = np.arange(1, n + 1)
-        k = self._params()[3]
-        k = max(2, min(k, n))
-        self.ax_curve.plot(x, y, "-o", color="#1f77b4", lw=1.3, ms=2.8,
-                           label="square(baseline(%s, %d))"
-                                 % (self.chan_var.get(), self._params()[1]))
-        xs = x[-k:]
-        t = np.arange(k, dtype=float)
-        A = np.polyfit(t, y[-k:], 1)
-        self.ax_curve.plot(xs, np.polyval(A, t), "--", color="#d62728", lw=1.6,
-                           label="末 %d 点 %.1f°（斜率 %.0f/点）"
-                                 % (k, self.ang[i], A[0]))
-        # 前段最大值的横线：这是「前段 ≤」判据的分子，离紫线越近越脏
-        pre_max = float(y[:max(1, n - k)].max())
-        self.ax_curve.axhline(pre_max, color="#ff7f0e", ls=":", lw=1.3,
-                              label="前段最大 %.0f　占峰 %.3f（上限 %.2f）"
-                                    % (pre_max, self.prer[i], pre_lim))
-        # 紫线 = 允许的最高前段（峰值 × 上限）；曲线鼓包只要顶到它就是「前段脏」
-        if pre_lim < 1.0:
-            self.ax_curve.axhline(float(y.max()) * pre_lim, color="#8c564b",
-                                  ls="--", lw=1.1)
-        # 绿带 = 上升沿：从末点往回连续高于起跳线的那几个点，越窄越像「一下弹起来」
-        w = int(self.width[i])
-        if 0 < w < n:
-            self.ax_curve.axvspan(n - w + 0.5, n + 0.5, color="#2ca02c",
-                                  alpha=0.11, lw=0)
-        self.ax_curve.plot([], [], color="#2ca02c", lw=5, alpha=0.45,
-                           label="上升沿 %d 点（上限 %d）" % (w, int(w_lim)))
-        b = self.viewer.log.block_meta(i)
-        res = self._reason(i)
-        if self._cv_w is not None and self._cv_w < 640:
-            # 窄画布放不下长标题，只留最要紧的几项
-            title = ("第 %d 块 · 测点 %d · 第 %d 次 · %s"
-                     % (i + 1, b.get("point", 0), b.get("sample", 0), res))
+        cur = self._sel_idx
+        if cur in lst:
+            k = lst.index(cur) + d
         else:
-            title = ("第 %d 块　测点 %d（X=%.0f, Y=%.0f）第 %d 次"
-                     "　调平 %s　→ %s"
-                     % (i + 1, b.get("point", 0), b.get("x") or 0,
-                        b.get("y") or 0, b.get("sample", 0),
-                        ("第 %s 次" % b["run"]) if b.get("run") else "—", res))
-        self.ax_curve.set_title(title, fontsize=9.5, fontweight="bold")
-        self.ax_curve.grid(True, alpha=0.3)
-        self.ax_curve.tick_params(labelsize=8)
-        self.ax_curve.legend(loc="upper left", fontsize=7.5, framealpha=0.85)
+            k = 0 if d > 0 else len(lst) - 1
+        k = max(0, min(len(lst) - 1, k))
+        self._set_sel(lst[k], see=True)
+        if self.jump_var.get():
+            self._jump_cur()
 
-        # 下：正在生效的那条判据的分布（角度开了画角度，否则画「激增 × 前段」）
-        if self.th > 0:
-            self._plot_angle_cdf(k)
-        else:
-            self._plot_quadrant(i, pre_lim, w_lim)
-        self.canvas.draw_idle()
-
-    def _plot_angle_cdf(self, k):
-        """角度累计分布 —— 回答「阈值取多少能筛掉百分之几」。"""
-        v = self.ang[self.ok]
-        v = v[np.isfinite(v)]
-        pos = np.sort(v)
-        if not pos.size:
-            return
-        cum = np.arange(1, pos.size + 1) / float(v.size) * 100.0
-        self.ax_hist.plot(pos, cum, color="#2c7fb8", lw=1.6)
-        lo = float(np.percentile(pos, 1.0))
-        hi = float(np.percentile(pos, 99.5))
-        pad = max(0.4, (hi - lo) * 0.10)
-        self.ax_hist.set_xlim(min(lo - pad, self.th - 0.8),
-                              max(hi + pad, self.th + 0.8))
-        self.ax_hist.axvline(self.th, color="#d62728", ls="--", lw=1.2)
-        pct = 100.0 * float((v >= self.th).mean())
-        self.ax_hist.axhline(100.0 - pct, color="#999999", ls=":", lw=1.0)
-        self.ax_hist.set_ylim(0, 100)
-        # 这里只算「角度这一条」的达标率；另外几条判据还会再剔一点，
-        # 所以最终通过率（标题行那个）会略低于这个数
-        self.ax_hist.text(0.985, 0.70,
-                          "阈值 %.1f° · 角度达标 %.1f%%" % (self.th, pct),
-                          transform=self.ax_hist.transAxes, ha="right",
-                          va="top", fontsize=8, color="#d62728",
-                          bbox=dict(fc="white", ec="none", alpha=0.8))
-        self.ax_hist.set_xlabel("末 %d 点上升角（° · 越陡越靠右）" % k, fontsize=8,
-                                labelpad=1)
-        self.ax_hist.set_ylabel("累计 %", fontsize=8, labelpad=1)
-        self.ax_hist.grid(True, alpha=0.3)
-        self.ax_hist.tick_params(labelsize=7.5)
-
-    def _plot_quadrant(self, cur, pre_lim, w_lim):
-        """「激增 × 前段」散点：把每块画成一个点，按被哪条判据剔掉上色。
-
-        横轴往左 = 撞之前越平（前段最大 ÷ 峰值，对数轴），纵轴往上 = 末点比前段
-        高得越多。要的块（前段 0.03、激增几十倍）挤在左上角；「前段有鼓包」的被
-        推到右边成一片橙云；「无激增」的压在底部那条线上。两条阈值线一切，能直接
-        看出当前阈值卡在哪、有没有明显的分界。当前选中的块画个红圈。
-        """
-        v = self.ok
-        pre = np.clip(self.prer[v], 1e-4, 1.0)
-        bo = np.clip(self.boost[v], 1e-2, 1e3)
-        w = self.width[v]
-        bl = self._lim_boost()
-        ones_n = np.ones(pre.size, dtype=bool)
-        c_pre = (self.prer[v] <= pre_lim) if pre_lim < 1.0 else ones_n
-        c_w = (w <= w_lim) if w_lim < 64 else ones_n
-        c_bo = (self.boost[v] >= bl) if bl > 0 else ones_n
-        c_ang = (self.ang[v] >= self.th)
-        c_all = c_pre & c_w & c_bo & c_ang
-        step = max(1, int(pre.size // 9000))     # 一万多点抽一部分，画得更快
-        groups = (
-            (c_all, "#7fb3d5", "通过"),
-            (~c_all & ~c_pre, "#e07a5f", "前段脏"),
-            (~c_all & c_pre & ~c_w, "#d1495b", "上升沿长"),
-            (~c_all & c_pre & c_w, "#b0a08c", "无激增/角度低"),
-        )
-        for m, col, lab in groups:
-            if not m.any():
-                continue
-            self.ax_hist.plot(pre[m][::step], bo[m][::step], ".", ms=1.6,
-                              color=col, alpha=0.55, label=lab)
-        if bl > 0:
-            self.ax_hist.axhline(bl, color="#d62728", ls=":", lw=1.0)
-        if pre_lim < 1.0:
-            self.ax_hist.axvline(pre_lim, color="#8c564b", ls="--", lw=1.2)
-        if cur is not None:
-            self.ax_hist.plot([min(max(self.prer[cur], 1e-4), 1.0)],
-                              [min(max(self.boost[cur], 1e-2), 1e3)],
-                              "o", ms=9, mfc="none", mec="#d62728", mew=1.6)
-        pct = 100.0 * float(c_all.mean()) if c_all.size else 0.0
-        self.ax_hist.set_xscale("log")
-        self.ax_hist.set_yscale("log")
-        self.ax_hist.set_xlim(2e-3, 1.0)
-        self.ax_hist.set_ylim(1, 1000)
-        self.ax_hist.set_xlabel("前段（前段最大 ÷ 峰值 · 越左越平，对数轴）",
-                                fontsize=8, labelpad=1)
-        self.ax_hist.set_ylabel("激增 ×", fontsize=8, labelpad=1)
-        self.ax_hist.grid(True, alpha=0.3)
-        self.ax_hist.tick_params(labelsize=7.5)
-        self.ax_hist.legend(loc="upper right", fontsize=6.5, markerscale=3,
-                            framealpha=0.8, ncol=2, handletextpad=0.3)
-        self.ax_hist.text(0.015, 0.94, "通过 %.1f%%" % pct,
-                          transform=self.ax_hist.transAxes, ha="left", va="top",
-                          fontsize=8, color="#1f5c8b",
-                          bbox=dict(fc="white", ec="none", alpha=0.75))
-
-    def _lim_boost(self):
-        try:
-            return float(self.boost_var.get())
-        except (TypeError, ValueError, tk.TclError):
-            return 0.0
-
-    # ---------------- 跳转 ----------------
+    def _key_step(self, d):
+        """↑↓ / PgUp PgDn：接管 Treeview 默认绑定，走完不让它再动一次。"""
+        self._step(d)
+        return "break"
 
     def _jump_cur(self):
-        if self._sel_idx is None:
+        if self._sel_idx is None or not (0 <= self._sel_idx < len(self.results)):
             return
         self.viewer._goto_block(int(self._sel_idx))
         try:
@@ -836,33 +1074,444 @@ class FilterPanel(tk.Frame):
         except tk.TclError:
             pass
 
-    def _step(self, d):
-        """在当前列表（只看坏 / 只看通过 / 全部）里前后走，d 可以是 ±1 或 ±10。"""
-        lst = self._view_list
-        if not lst:
+    # ======================================================================
+    # 统计摘要 / 不良快查
+    # ======================================================================
+
+    def _update_summary(self):
+        res = self.results
+        n = len(res)
+        if not n:
+            self.sum_var.set("")
+            return
+        lines = []
+        for label in CLASS_ORDER:
+            sub = [r for r in res if r.label == label]
+            vals = [r.metrics for r in sub if r.metrics is not None and r.metrics.ok]
+            pct = 100.0 * len(sub) / n
+            if vals:
+                ma = float(np.median([m.angle for m in vals]))
+                mp = float(np.median([m.peak for m in vals]))
+                lines.append("%s %4d (%4.1f%%)  拐角中位 %5.1f°  峰值中位 %s"
+                             % (label, len(sub), pct, ma, format(mp, ",.0f")))
+            else:
+                lines.append("%s %4d (%4.1f%%)  —" % (label, len(sub), pct))
+        # 判据曲线来源：默认是「计算页公式（同步）」，与统计页同一条公式
+        head = []
+        if self._calc_mode():
+            spec = self._calc_spec
+            src = "判据来源: 计算页公式 (同步)"
+            if spec is not None and spec.by_block:
+                src += " · 自动频点按块"
+            elif spec is not None and spec.by_point:
+                src += " · 自动频点按测点"
+            head.append(src)
+        errs = [r.error for r in res if r.error]
+        if errs:
+            head.insert(0, "⚠ %d 块算不出判据曲线: %s" % (len(errs), errs[0][:44]))
+        chain = self._active_chain()
+        if len(chain) > 1 and self._used:
+            used_txt = "，".join("%s ×%d (%.0f%%)" % (k, v, 100.0 * v / n)
+                                 for k, v in sorted(self._used.items(),
+                                                    key=lambda kv: -kv[1]))
+            lines.append("回退选用: " + used_txt)
+        self.sum_var.set("\n".join(head + lines))
+
+    def _rebuild_bad(self):
+        want = {CLASS_MISFIRE, CLASS_BAD}
+        if self.inc_mid_var.get():
+            want.add(CLASS_MID)
+        vals = []
+        idxs = []
+        for i, r in enumerate(self.results):
+            if r.label not in want:
+                continue
+            b = self._meta(i)
+            m = r.metrics
+            ang = ("%.1f°" % m.angle) if (m is not None and m.ok) else "无"
+            vals.append("%s #%d 测点%s 次%s 拐角 %s [%s]" % (
+                r.label, i + 1, b.get("point", ""), b.get("sample", ""),
+                ang, _short_name(r.channel)))
+            idxs.append(i)
+        if not vals:
+            vals = ["（没有符合条件的块）"]
+            idxs = [None]
+        self._bad_vals = vals
+        self._bad_rows = idxs
+        self._in_bad = True
+        try:
+            self.bad_list_cb.configure(values=vals)
+            if self.bad_list_var.get() not in vals:
+                self.bad_list_var.set(vals[0])
+        except tk.TclError:
+            pass
+        finally:
+            self._in_bad = False
+        self._sync_bad_var(self._sel_idx)
+
+    def _sync_bad_var(self, idx):
+        rows = self._bad_rows
+        if not rows or idx is None or idx not in rows:
+            return
+        k = rows.index(idx)
+        if 0 <= k < len(self._bad_vals):
+            self._in_bad = True
+            try:
+                self.bad_list_var.set(self._bad_vals[k])
+            except tk.TclError:
+                pass
+            finally:
+                self._in_bad = False
+
+    def _on_bad_selected(self, _ev=None):
+        if self._in_bad:
+            return
+        txt = self.bad_list_var.get()
+        if txt not in self._bad_vals:
+            return
+        k = self._bad_vals.index(txt)
+        tgt = self._bad_rows[k]
+        if tgt is not None:
+            self._set_sel(tgt, see=True)
+            try:
+                self.tree.focus_set()
+            except tk.TclError:
+                pass
+
+    def _step_bad(self, d):
+        rows = [x for x in self._bad_rows if x is not None]
+        if not rows:
             return
         cur = self._sel_idx
-        if cur in self._view_set:
-            k = lst.index(cur) + d
+        if cur in rows:
+            k = (rows.index(cur) + d) % len(rows)
         else:
-            k = 0 if d > 0 else len(lst) - 1
-        k = max(0, min(len(lst) - 1, k))
-        idx = lst[k]
-        self._sel_idx = idx
-        if not self.tree.exists(str(idx)):
-            self._draw()
-            return
-        if self.tree.selection() == (str(idx),):
-            self._draw()
-            if self.jump_var.get():
-                self._jump_cur()
-        else:
-            # 换行会触发 <<TreeviewSelect>>，那边负责画图 / 跳转
-            self.tree.selection_set(str(idx))
-            self.tree.see(str(idx))
-            self.tree.focus_set()
+            k = 0 if d > 0 else len(rows) - 1
+        self._set_sel(rows[k], see=True)
+        if self.jump_var.get():
+            self._jump_cur()
 
-    def _key_step(self, d):
-        """↑↓ / PgUp PgDn：接管 Treeview 默认绑定，走完不让它再动一次。"""
-        self._step(d)
-        return "break"
+    # ======================================================================
+    # 画图
+    # ======================================================================
+
+    def _plot_fit(self, ax, m, n):
+        """把拐点前后两条拟合直线画回数据坐标，拐角能目视复核。"""
+        if n < 2 or m.span <= 0:
+            return
+
+        def to_data(index, slope, icept):
+            xn = index / float(n - 1)
+            return m.baseline + (slope * xn + icept) * m.span
+
+        ks, ke = m.seg_in
+        ax.plot([ks, ke], [to_data(ks, *m.fit_in), to_data(ke, *m.fit_in)],
+                color="#8e44ad", lw=1.6, alpha=0.9, label="拐点前拟合")
+        ks2, ke2 = m.seg_out
+        if ke2 - ks2 >= 2:
+            ax.plot([ks2, ke2], [to_data(ks2, *m.fit_out), to_data(ke2, *m.fit_out)],
+                    color="#c0392b", lw=1.6, alpha=0.9, label="拐点后拟合")
+
+    def _draw(self):
+        self._layout()
+        for ax in (self.ax_curve, self.ax_hist, self.ax_scatter):
+            ax.clear()
+            ax.set_visible(True)
+        self.ax_scatter.set_visible(self._scatter_on)
+        res = self.results
+        if not res:
+            for ax in (self.ax_curve, self.ax_hist, self.ax_scatter):
+                ax.set_xticks([])
+                ax.set_yticks([])
+            self.ax_hist.set_visible(False)
+            self.ax_scatter.set_visible(False)
+            self.ax_curve.text(0.5, 0.5, self._empty_msg, ha="center", va="center",
+                               transform=self.ax_curve.transAxes, fontsize=9,
+                               color="#666666", linespacing=1.6)
+            self.canvas.draw_idle()
+            return
+        i = self._sel_idx
+        if i is None or not (0 <= i < len(res)):
+            i = 0
+            self._sel_idx = 0
+        r = res[i]
+        cfg = self._judge_cfg()
+        ax = self.ax_curve
+        if r.error or r.curve.size == 0:
+            ax.text(0.5, 0.5, "判据曲线计算失败：\n" + (r.error or "没有曲线"),
+                    ha="center", va="center", transform=ax.transAxes,
+                    fontsize=8.5, color="#b03030")
+            ax.set_xticks([])
+            ax.set_yticks([])
+        else:
+            curve = r.curve
+            m = r.metrics
+            n = curve.size
+            color = _PLOT_COLORS.get(r.label, "#333333")
+            xs = np.arange(n)
+            if n <= 256:
+                ax.plot(xs, curve, color=color, lw=1.3, marker="o", ms=2.4,
+                        mew=0.4, label="判据曲线")
+            else:
+                ax.plot(xs, curve, color=color, lw=1.2, label="判据曲线")
+            if m is not None and m.ok:
+                self._plot_fit(ax, m, n)
+                ax.plot([m.knee], [curve[m.knee]], marker="s", ms=7, mfc="none",
+                        mec="#555555", mew=1.2)
+                ax.plot([m.peak_idx], [curve[m.peak_idx]], marker="v", ms=8,
+                        color="#c0392b")
+                ax.annotate("拐角 %.1f°" % m.angle,
+                            xy=(m.knee, curve[m.knee]), xytext=(-14, 22),
+                            textcoords="offset points", fontsize=9,
+                            color="#c0392b",
+                            arrowprops=dict(arrowstyle="->", color="#c0392b",
+                                            lw=1.0))
+                ax.text(0.015, 0.76,
+                        "拐角=%.1f°  单调比=%.2f  峰值=%.0f\n"
+                        "拐点到末尾 >%g:%d  >%g:%d\n"
+                        "全波形 >%g:%d  >%g:%d"
+                        % (m.angle, m.mono, m.peak,
+                           cfg.threshold20, m.count(REGION_KNEE, 1),
+                           cfg.threshold30, m.count(REGION_KNEE, 2),
+                           cfg.threshold20, m.count(REGION_ALL, 1),
+                           cfg.threshold30, m.count(REGION_ALL, 2)),
+                        transform=ax.transAxes, ha="left", va="top",
+                        fontsize=7.5,
+                        bbox=dict(boxstyle="round", fc="white", ec="#cccccc",
+                                  alpha=0.9))
+            elif m is not None and m.note:
+                ax.text(0.015, 0.76, m.note, transform=ax.transAxes, ha="left",
+                        va="top", fontsize=8, color="#b03030",
+                        bbox=dict(boxstyle="round", fc="white", ec="#cccccc",
+                                  alpha=0.9))
+            b = self._meta(i)
+            title = "判据曲线 · 第 %d 块 · 测点 %s 第 %s 次 · 类别 = %s" % (
+                i + 1, b.get("point", ""), b.get("sample", ""), r.label)
+            if self._cv_w is not None and self._cv_w < 560:
+                title = "第 %d 块 · 测点 %s · %s" % (i + 1, b.get("point", ""), r.label)
+            ax.set_title(title, fontsize=9, fontweight="bold",
+                         color=CLASS_TEXT_COLORS.get(r.label, "#333333"))
+            ax.set_xlabel("采样点", fontsize=8, labelpad=1)
+            ax.set_ylabel("判据曲线", fontsize=8, labelpad=1)
+            ax.grid(True, alpha=0.3)
+            ax.tick_params(labelsize=7.5)
+            h, _l = ax.get_legend_handles_labels()
+            if h:
+                ax.legend(loc="upper left", fontsize=7, framealpha=0.85)
+        self._draw_stats(cfg)
+        self.canvas.draw_idle()
+
+    def _draw_stats(self, cfg):
+        """拐角分布直方图 + 各块拐角散点（类别着色，阈值线）。"""
+        ok = [r for r in self.results
+              if r.metrics is not None and r.metrics.ok]
+        total = len(self.results)
+        axh = self.ax_hist
+        axs = self.ax_scatter
+        show_scatter = bool(ok) and self._scatter_on
+        axs.set_visible(show_scatter)
+        if not ok:
+            axh.set_visible(True)
+            axh.text(0.5, 0.5, "没有可评价的曲线", ha="center", va="center",
+                     transform=axh.transAxes, fontsize=8, color="#777777")
+            axh.set_xticks([])
+            axh.set_yticks([])
+            return
+        bins = np.arange(0, 185, 5)
+        for label in CLASS_ORDER:
+            sub = [r for r in ok if r.label == label]
+            if not sub:
+                continue
+            angs = [r.metrics.angle for r in sub]
+            pct = 100.0 * len(angs) / max(total, 1)
+            axh.hist(angs, bins=bins, color=_HIST_COLORS[label], alpha=0.75,
+                     label="%s %d (%.1f%%)" % (label, len(angs), pct))
+            if show_scatter:
+                axs.scatter([r.index + 1 for r in sub], angs, s=10,
+                            color=_DOT_COLORS[label], edgecolors="none",
+                            label=label)
+        axh.axvline(cfg.bad_angle, color="#d0453f", ls="--", lw=1.0)
+        axh.axvline(cfg.good_angle, color="#2e9e4f", ls="--", lw=1.0)
+        axh.set_xlim(0, 180)
+        axh.set_xlabel("拐角 (°)", fontsize=7.5, labelpad=1)
+        axh.set_ylabel("个数", fontsize=7.5, labelpad=1)
+        axh.grid(True, alpha=0.3)
+        axh.tick_params(labelsize=7)
+        h, _l = axh.get_legend_handles_labels()
+        if h:
+            axh.legend(loc="upper left", fontsize=6.5, framealpha=0.85)
+        if show_scatter:
+            axs.axhline(cfg.bad_angle, color="#d0453f", ls="--", lw=1.0)
+            axs.axhline(cfg.good_angle, color="#2e9e4f", ls="--", lw=1.0)
+            axs.set_xlim(0, max(2, total + 1))
+            axs.set_ylim(-5, 185)
+            axs.set_xlabel("采集点序号（块）", fontsize=7.5, labelpad=1)
+            axs.set_ylabel("拐角 (°)", fontsize=7.5, labelpad=1)
+            axs.grid(True, alpha=0.3)
+            axs.tick_params(labelsize=7)
+
+    # ======================================================================
+    # 导出
+    # ======================================================================
+
+    def report_data(self):
+        """导出 HTML 报告用：判据来源 / 参数 / 分类统计 / 逐块结果 / 图。
+
+        数据就是筛选页当前这份结果（和界面逐块表完全一致，不另算一套）。
+        还没扫过（例如刚打开文件直接导出）就先强制扫一遍；「计算页公式」
+        模式下如果计算页刚改过公式，也先按最新公式重扫再导出。
+        """
+        log = self._log()
+        if log is None:
+            return None
+        if self._calc_mode():
+            spec_now = _calc_formula_spec(self.viewer)
+            if (not self._routes or self._calc_spec is None
+                    or spec_now.key() != self._calc_spec.key()):
+                try:
+                    self.scan(force=True)
+                except Exception:          # noqa: BLE001
+                    pass
+        elif not self._routes:
+            try:
+                self.scan(force=True)
+            except Exception:              # noqa: BLE001
+                pass
+        n = len(self.results)
+        if not n:
+            return dict(n=0, note=self._empty_msg or "没有评价结果")
+
+        cfg = self._judge_cfg()
+        label = self.curve_var.get()
+        calc_mode = label == CALC_SYNC_LABEL
+        spec = self._calc_spec if calc_mode else None
+        auto_note = ""
+        if calc_mode:
+            src = "计算页公式（自动同步；和统计页同一条公式）"
+            formula = (spec.expr if spec is not None else "") or self.expr_var.get()
+            if spec is not None and (spec.by_block or spec.by_point):
+                auto_note = spec.describe()
+        elif label in self._chain_map:
+            src = "逐点回退链（预设）"
+            formula = " ; ".join(e for _n, e in self._chain_map[label])
+        elif label == CUSTOM_CHAIN_LABEL:
+            src = "逐点回退链（自定义）"
+            formula = self.expr_var.get()
+        elif label in self._preset_expr:
+            src = "参考脚本预设公式（Cs1237ImuDataShow_V3.py）"
+            formula = self._preset_expr[label]
+        else:
+            src = "自定义表达式"
+            formula = self.expr_var.get()
+
+        classes = []
+        for cl in CLASS_ORDER:
+            sub = [r for r in self.results if r.label == cl]
+            vals = [r.metrics for r in sub
+                    if r.metrics is not None and r.metrics.ok and not r.error]
+            item = dict(label=cl, n=len(sub), pct=100.0 * len(sub) / n)
+            if vals:
+                item["angle"] = float(np.median([m.angle for m in vals]))
+                item["peak"] = float(np.median([m.peak for m in vals]))
+            classes.append(item)
+
+        rows = []
+        bad = []
+        for i, r in enumerate(self.results):
+            b = self._meta(i)
+            m = r.metrics
+            ok = m is not None and m.ok and not r.error
+            note = ""
+            if not ok:
+                note = r.error or (m.note if m is not None else "") or "—"
+            rows.append([
+                i + 1, b.get("point", ""), b.get("sample", ""), r.label,
+                _short_name(r.channel), r.expr,
+                ("%.1f" % m.angle) if ok else "—",
+                ("%.3f" % m.mono) if ok else "—",
+                ("%.0f" % m.peak) if ok else "—",
+                note,
+            ])
+            if r.label in (CLASS_MISFIRE, CLASS_BAD):
+                bad.append([
+                    r.label, i + 1, b.get("point", ""), b.get("sample", ""),
+                    ("%.1f°" % m.angle) if ok else "—",
+                    _short_name(r.channel),
+                ])
+        used = [[k, v, "%.1f%%" % (100.0 * v / n)]
+                for k, v in sorted(self._used.items(), key=lambda kv: -kv[1])]
+        params = [
+            ["尾段点数（每块取末尾 N 点当判据曲线）", str(self._tail())],
+            ["良好拐角 ≥", "%g°" % cfg.good_angle],
+            ["差拐角 <", "%g°" % cfg.bad_angle],
+            ["单调比 ≥", "%g" % cfg.mono_min],
+            ["阈值一", "%g（超过个数 > %d，区间：%s）" % (
+                cfg.threshold20, cfg.count20_min, self.region_mis_var.get())],
+            ["阈值二", "%g（超过个数 < %d，区间：%s）" % (
+                cfg.threshold30, cfg.count30_min, self.region_bad_var.get())],
+            ["末尾 N 点（区间用）", str(cfg.tail_window)],
+            ["回退时不救误触发", "是" if self.lock_var.get() else "否"],
+        ]
+        if calc_mode and spec is not None:
+            rng = []
+            if spec.trim:
+                rng.append("起始点 %d" % spec.trim)
+            if spec.cut:
+                rng.append("截断点 %d" % spec.cut)
+            if spec.metric_win:
+                rng.append("指标也只算这段")
+            if rng:
+                params.append(["计算页数据范围", " / ".join(rng)])
+        sel = self._sel_idx
+        if sel is None or not (0 <= sel < n):
+            sel = 0
+        n_err = sum(1 for r in self.results if r.error)
+        return dict(n=n, log_blocks=int(getattr(log, "n_blocks", 0) or 0),
+                    src=src, formula=formula, auto_note=auto_note,
+                    calc_mode=calc_mode, classes=classes, rows=rows,
+                    bad=bad, used=used, params=params, n_err=n_err,
+                    selected=sel + 1, fig=self.fig)
+
+    def _export_csv(self):
+        if not self.results:
+            messagebox.showinfo("导出 CSV", "当前没有可导出的评价结果。")
+            return
+        path = filedialog.asksaveasfilename(
+            title="导出逐块判据指标 CSV", defaultextension=".csv",
+            initialfile="wave_judge_metrics.csv",
+            filetypes=[("CSV", "*.csv"), ("所有文件", "*.*")])
+        if not path:
+            return
+        cfg = self._judge_cfg()
+        hdr = [
+            "#", "测点", "第几次", "X", "Y", "类别", "通道", "表达式",
+            "拐角°", "单调比", "峰值",
+            "全波形>%g" % cfg.threshold20, "全波形>%g" % cfg.threshold30,
+            "拐点到末尾>%g" % cfg.threshold20, "拐点到末尾>%g" % cfg.threshold30,
+            "末尾%d点>%g" % (cfg.tail_window, cfg.threshold20),
+            "末尾%d点>%g" % (cfg.tail_window, cfg.threshold30),
+            "说明",
+        ]
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(hdr)
+                for i, r in enumerate(self.results):
+                    b = self._meta(i)
+                    m = r.metrics
+                    base_row = [i + 1, b.get("point", ""), b.get("sample", ""),
+                                b.get("x", ""), b.get("y", ""), r.label,
+                                _short_name(r.channel), r.expr]
+                    if r.error or m is None or not m.ok:
+                        w.writerow(base_row + ["", "", ""] + [""] * 6
+                                   + [r.error or (m.note if m is not None else "")])
+                    else:
+                        w.writerow(base_row + [
+                            "%.3f" % m.angle, "%.4f" % m.mono, "%.1f" % m.peak,
+                            m.count(REGION_ALL, 1), m.count(REGION_ALL, 2),
+                            m.count(REGION_KNEE, 1), m.count(REGION_KNEE, 2),
+                            m.count(REGION_TAIL, 1), m.count(REGION_TAIL, 2), ""])
+        except OSError as exc:
+            messagebox.showerror("导出 CSV", "导出失败：%s" % exc)
+            return
+        messagebox.showinfo("导出 CSV", "已导出 %d 行：\n%s" % (len(self.results), path))

@@ -1280,13 +1280,6 @@ class ShellMixin:
             except Exception:              # noqa: BLE001
                 pass
 
-        # 筛选页：同理，换文件时它可能正开着
-        if self.filter_panel is not None:
-            try:
-                self.filter_panel.on_show()
-            except Exception:              # noqa: BLE001
-                pass
-
         # 偏移页：同理，bst_zoft 跟着文件走
         if self.bst_panel is not None:
             try:
@@ -1398,6 +1391,15 @@ class ShellMixin:
         # 标题显示软件名（不带版本号，按用户要求）；加载文件后补上文件名
         self.title(f"{APP_TITLE} —— {name}")
         self.refresh()
+
+        # 筛选页：换文件时它可能正开着。放在 refresh() 之后 —— 此时计算页
+        # 已按新文件的通道把默认表达式对齐（on_parent_changed），筛选页的
+        # 「计算页公式 (同步)」读到的才是新文件该用的那条公式，而不是上一份的。
+        if self.filter_panel is not None:
+            try:
+                self.filter_panel.on_show()
+            except Exception:              # noqa: BLE001
+                pass
 
 
     # ---------------- 导航 ----------------
