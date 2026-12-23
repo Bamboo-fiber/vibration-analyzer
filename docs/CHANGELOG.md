@@ -31,6 +31,26 @@ and is not renumbered:
 
 ## Entries
 
+### 2.6.12 — 2026-12-23 · Auto Notch formula restored to firmware order: notch → baseline → square → diff
+
+`APP_VERSION` 2.6.11 → **2.6.12**. No firmware change.
+
+- **Correction of 2.6.11: the formula order was backwards.** The MF079 firmware
+  (`M079算法固件/陷波去基线平方差分/prtouch_v3_wrapper.py`, `_notch_diff_noise`;
+  `pres_notch_enable完整计算逻辑.html` §5.2/§8/§9) does three-stage notch →
+  baseline → **square** → **diff**: `sq = (x - baseline)²`,
+  `adiff = |sq[n] - sq[n-1]|`, and `notch_threshold = k × notch_noise` is in
+  that squared-energy domain. `_auto_notch_expr` now writes
+  `diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))`
+  again, so the statistics SNR peak and the file-recorded `notch_noise` are
+  on the same scale. 2.6.11's `square(diff(...))` was a different quantity
+  and its "494/494 pass" claim was wrong.
+- 2.6.11's other change stays: statistics SNR threshold auto-follows the
+  file's `notch_k` (4.5 in these logs).
+- Smoke test `自动频点陷波扫描` expects `diff(square(baseline(...)))`;
+  Calculate-tab tooltip and formula docstring updated to cite the firmware
+  source and `_notch_diff_noise` / `pres_tri_check`.
+
 ### 2.6.11 — 2026-12-23 · Auto Notch formula matches firmware trigger (diff then square); SNR threshold follows `notch_k`
 
 `APP_VERSION` 2.6.10 → **2.6.11**. No firmware change.

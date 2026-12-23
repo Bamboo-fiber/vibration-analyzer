@@ -354,7 +354,7 @@ def main():
         e1 = _auto_notch_expr("az", res[1]["freqs"])
         e2 = _auto_notch_expr("az", res[2]["freqs"])
         assert e1 != e2, (e1, e2)
-        assert e1.startswith("square(diff(baseline(notch(") \
+        assert e1.startswith("diff(square(baseline(notch(") \
             and e1.endswith(", 32)))"), e1
         c, ops = filter_chain(e1)
         assert c == "az" and [o[0] for o in ops] == \

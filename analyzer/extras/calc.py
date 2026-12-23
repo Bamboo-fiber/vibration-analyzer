@@ -259,8 +259,9 @@ class CalcPanel(tk.Frame):
         ToolTip(b_auto,
                 "优先用日志里每块记录的 notch_freq_hz（固件扫出的 3 个频点），\n"
                 "给每个测点/轮次生成自己的陷波公式：\n"
-                "    square(diff(baseline(notch(notch(notch(az, f1, Q1), f2, Q2),\n"
+                "    diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2),\n"
                 "        f3, Q3), 窗口)))\n"
+                "顺序与固件 pres_notch 触发判定一致：陷波 → 去基线 → 平方 → 差分。\n"
                 "（没有 notch_freq_hz 的旧日志才退回按幅值谱扫描。）\n"
                 "每个频点的陷波总带宽固定 8 Hz（±4 Hz），Q 按 Q = f / 8 逐点算。\n"
                 "基线窗沿用当前表达式里的写法（没写就 32）。\n"

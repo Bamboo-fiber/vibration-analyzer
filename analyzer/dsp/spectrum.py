@@ -254,16 +254,20 @@ AUTO_NOTCH_BW = 8.0         # 自动频点陷波的陷波总带宽（Hz，±4 Hz
 
 
 def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32):
-    """按频点表拼「基线 + 多级陷波 + 差分平方」的统计口径：
+    """按频点表拼「多级陷波 → 去基线 → 平方 → 差分」的统计口径：
 
-        square(diff(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))
+        diff(square(baseline(notch(notch(notch(az, f1, Q1), f2, Q2), f3, Q3), win)))
 
     和计算页「自动频点陷波」按钮写进表达式框的完全一样；统计页按测点
     各用一份。freqs 可以是空表（该测点没有明显峰 → 只做基线）。
 
-    先 diff 再 square（和固件触发口径一致）：固件记的 notch_threshold =
-    notch_k × notch_noise 是按平方能量判的；写成 diff(square(...)) 会变成
-    「平方后作差」，弱撞击块会被算低（约 5% 的块会低于 4.5 倍门槛）。
+    顺序与 MF079 固件 `pres_notch_enable` 完全一致（prtouch_v3_wrapper.py
+    `_notch_diff_noise` / src/prtouch_v3.c `pres_tri_check`）：先三级 IIR
+    陷波，再去基线（减前一段均值），然后平方，最后对相邻平方值取差
+    （adiff = |sq[n] - sq[n-1]|）。固件记录 notch_threshold = notch_k ×
+    notch_noise 用的就是这个「平方后作差」的量，所以公式必须写
+    diff(square(baseline(...)))；反过来 square(diff(...)) 得到的是
+    「差分再平方」，量纲和数值都对不上固件阈值和日志里的 notch_noise。
 
     陷波带宽固定为 ``bw`` Hz（默认 8 Hz，即 ±4 Hz），所以每个频点的
     Q 不同：``Q = f / bw``（和 notch 里 ``带宽 = f / Q`` 互逆）。
@@ -279,7 +283,7 @@ def _auto_notch_expr(ch, freqs, bw=AUTO_NOTCH_BW, win=32):
         fq = float(fq)
         q = fq / bw
         inner = "notch(%s, %.4f, %s)" % (inner, fq, "%.6g" % q)
-    return "square(diff(baseline(%s, %d)))" % (inner, int(win))
+    return "diff(square(baseline(%s, %d)))" % (inner, int(win))
 
 
 def _segment_bands(x, fs, n_full, win_name, detrend_mode, rel=0.1,
