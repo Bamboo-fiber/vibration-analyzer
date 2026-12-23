@@ -228,8 +228,8 @@ class MeshPanel(tk.Frame):
             self.formula_var.set("")
             self._sync_info()
             self._fill_table([], [], None)
-            if getattr(log, "fmt", "") == "imu_csv":
-                self._draw_empty("这份日志是 IMU 实时采集 CSV（连续采样），\n"
+            if getattr(log, "fmt", "") in ("imu_csv", "yraw_csv"):
+                self._draw_empty("这份日志是连续采样 / 逐帧加速度 CSV，\n"
                                  "没有网床坐标和 MESH_Z 网格数据。\n"
                                  "（只有 probe 日志调平结束后追加的网床段才有）")
             else:

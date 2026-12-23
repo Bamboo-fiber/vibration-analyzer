@@ -103,6 +103,27 @@ def make_presbuf_log(path, blocks=2, n=64):
     return path
 
 
+def make_yraw_csv(path, frames=3, n=400, fs=2000.0, seed=20261223):
+    """造一份逐帧单轴加速度 CSV（frame,capture_id,sample,time_ms,y_raw）。
+
+    时间列是毫秒、且像现场导出那样以触发时刻为 0 往回数（全为负），
+    间隔 = 1/fs 秒 → 用来验证「time_ms 换算成秒 + 采样率估算」。
+    """
+    rng = np.random.default_rng(seed)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("frame,capture_id,sample,time_ms,y_raw\n")
+        for fr in range(1, frames + 1):
+            cap = "%032x" % (0xabc000 + fr)
+            t0 = -n / fs
+            vals = 2000.0 + rng.standard_normal(n) * 8.0
+            vals[-3:] += 1500.0                 # 撞击峰
+            for i in range(n):
+                tm = (t0 + i / fs) * 1000.0
+                f.write("%d,%s,%d,%.4f,%d\n"
+                        % (fr, cap, i, tm, int(round(vals[i]))))
+    return path
+
+
 def make_imu_csv(path, per_sensor=600):
     """造一份实时采集格式的 IMU CSV（两颗传感器交错，15 列，含原始值+换算值）。"""
     head = ("seq,ts_us,ax_raw,ay_raw,az_raw,gx_raw,gy_raw,gz_raw,"
@@ -191,6 +212,51 @@ def main():
     fg = FolderLog(csv_dir, [csv_path])
     check("IMU CSV 文件夹索引", lambda: fg.build() and fg.n_blocks == 2
           and fg.load_block(0)[1].shape == (600, 8))
+
+    # 逐帧单轴加速度 CSV：只有 ay，一帧 = 一个测点/块，采样率按 time_ms 算
+    from analyzer.data.loader import is_grid_log, is_imu_csv, is_yraw_csv
+    yraw_dir = os.path.join(tmp, "yraw")
+    os.makedirs(yraw_dir, exist_ok=True)
+    yraw_path = make_yraw_csv(os.path.join(yraw_dir, "yraw_test.csv"),
+                              frames=3, n=400, fs=2000.0)
+    with open(yraw_path, "rb") as fh:
+        yraw_head = fh.read(512)
+    check("逐帧加速度 CSV 文件头识别",
+          lambda: is_yraw_csv(yraw_head) and is_grid_log(yraw_path)
+          and not is_imu_csv(yraw_head))
+    yr = check("逐帧加速度 CSV load_log", load_log, yraw_path)
+    check("逐帧加速度 CSV 格式", lambda: getattr(yr, "fmt", "") == "yraw_csv")
+    check("逐帧 CSV 帧→测点/块",
+          lambda: yr.n_blocks == 3 and yr.point_total() == 3
+          and yr.sample_total(1) == 1 and yr.points[0]["x"] == 1.0
+          and yr.points[2]["label"] == "帧 3")
+    check("逐帧 CSV 只 ay 一路（无应变片）",
+          lambda: yr.imu_channels == ["ay"] and not yr.has_strain
+          and yr.n_rows == 1200 and yr.bad_rows == 0)
+
+    def _yraw_block():
+        s0, im0 = yr.load_block(1)
+        assert len(s0) == 0 and len(im0) == 400, (s0.shape, im0.shape)
+        assert np.isfinite(im0[:, 3]).all()
+        assert not np.isfinite(im0[:, 2]).any()
+        assert not np.isfinite(im0[:, 4:]).any()
+        d = np.diff(im0[:, 1])
+        assert abs(float(d.mean()) - 0.0005) < 1e-9, float(d.mean())
+        assert abs(float(yr.blocks[1]["fs"]) - 2000.0) < 1e-6
+        assert abs(float(yr.fs) - 2000.0) < 1e-6
+        assert abs(float(im0[-1, 1]) + 0.0005) < 1e-6, float(im0[-1, 1])
+        return "dt = %.3f ms → fs = %.0f Hz" % (float(d.mean()) * 1000,
+                                                float(yr.blocks[1]["fs"]))
+
+    check("逐帧 CSV 时间/通道/采样率", _yraw_block)
+    check("逐帧 CSV 扫描文件夹",
+          lambda: [os.path.basename(x["path"])
+                   for x in scan_log_folder(yraw_dir)] == ["yraw_test.csv"])
+    yfg = FolderLog(yraw_dir, [yraw_path])
+    check("逐帧 CSV 文件夹索引",
+          lambda: yfg.build() and yfg.n_blocks == 3
+          and yfg.load_block(0)[1].shape == (400, 8)
+          and abs(float(yfg.blocks[0]["src_idx"]) - 0.0) < 1e-9)
 
     # 超长波形（几十万点）：按 min/max 包络压缩显示，尖峰不丢，放大回原始点
     from analyzer.extras.wave import WavePageMixin
@@ -697,6 +763,51 @@ def main():
         return "%d 点/df %.2f 不变，标出 %d 段" % (n0, df0, bands_n)
 
     check("频谱选中段频段", _spec_bands)
+
+    def _yraw_gui():
+        """打开逐帧加速度 CSV：只有 ay 通道、一帧一块、采样率 2000 Hz 贯通各页。"""
+        from analyzer.dsp.metrics import formula_metrics
+        from analyzer.dsp.spectrum import _estimate_fs
+        by_name = {nb.tab(t, "text").strip(): t for t in nb.tabs()}
+        win.open_path(yraw_path)
+        root.update()
+        assert getattr(win.log, "fmt", "") == "yraw_csv", win.log
+        assert list(win._avail_imu) == ["ay"], win._avail_imu
+        assert not win._has_strain
+        assert abs(float(win.log.fs) - 2000.0) < 1e-6, win.log.fs
+        assert "2000.0 Hz" in win.file_var.get(), win.file_var.get()
+        assert "帧" in win.pos_var.get(), win.pos_var.get()
+        # 计算页：缺 az 时默认表达式自动退回本文件唯一有的 ay，fs 自动估成 2000
+        nb.select(by_name["计算"])
+        root.update()
+        cp = win.calc_panel
+        txt = cp.expr_text.get("1.0", "end-1c").strip()
+        assert txt == "ay", txt
+        assert abs(float(cp.fs_var.get()) - 2000.0) < 0.01, cp.fs_var.get()
+        cp.plot()
+        root.update()
+        # 统计页：按当前公式算，每帧 fs = 2000，信号/噪声与公式结果一致
+        nb.select(by_name["统计"])
+        root.update()
+        win._stat_go(force=True)
+        t0 = time.time()
+        while getattr(win, "_stat_busy", False) and time.time() - t0 < 30:
+            root.update()
+            time.sleep(0.02)
+        assert not win._stat_busy and win._stat_rows, "统计没算完"
+        row = win._stat_rows[0]
+        assert abs(float(row["fs"]) - 2000.0) < 1e-6, row["fs"]
+        _s, imu = win.log.load_block(row["idx"])
+        tt = imu[:, 1].astype(float)
+        ay = imu[:, 3].astype(float)
+        mm = formula_metrics(ay, tt, _estimate_fs(tt), expr="ay", axis="ay")
+        got = row["m"]["ay"]
+        assert abs(got["noise"] - mm["noise"]) < 1e-6 * max(1.0, abs(mm["noise"]))
+        assert abs(got["peak"] - mm["peak"]) < 1e-6 * max(1.0, abs(mm["peak"]))
+        return "3 帧 × 400 点 · ay 一路 · fs %.0f Hz · SNR %.2f" % (
+            row["fs"], got["snr"])
+
+    check("逐帧加速度 CSV 界面贯通", _yraw_gui)
 
     print("[5] 汇总")
     figs = [o for o in gc.get_objects()

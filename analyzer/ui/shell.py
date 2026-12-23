@@ -1241,13 +1241,15 @@ class ShellMixin:
                 "错误",
                 "该文件没有解析到任何数据块。\n"
                 "支持：probe 块（新采集固件）、#PT 块（PRTOUCH_GRID_LOG）、"
-                "=== POINT #N === 采集记录格式，以及实时采集保存的 IMU CSV。",
+                "=== POINT #N === 采集记录格式、实时采集的 IMU CSV，"
+                "以及逐帧加速度 CSV（frame,capture_id,sample,time_ms,y_raw）。",
                 parent=self)
             self._set_file_label("未打开文件")
             return
 
         kind_map = {"probe": "probe", "grid": "网格", "point": "采集记录",
-                    "presbuf": "presbuf（无坐标）", "imu_csv": "IMU 实时采集 CSV"}
+                    "presbuf": "presbuf（无坐标）", "imu_csv": "IMU 实时采集 CSV",
+                    "yraw_csv": "逐帧加速度 CSV"}
         self._attach_log(log, name, kind_map.get(getattr(log, "fmt", "grid"),
                                                  "网格"))
 
@@ -1380,6 +1382,12 @@ class ShellMixin:
                                  for p in log.points)
             info = (f"{name}   |   {kind}   |   {pts_txt}"
                     f"   |   共 {getattr(log, 'n_rows', 0)} 点（原始值）")
+        elif fmt == "yraw_csv":
+            fs = float(getattr(log, "fs", float("nan")))
+            fs_txt = f"{fs:.1f} Hz" if fs == fs else "未知"
+            info = (f"{name}   |   {kind}   |   {log.n_blocks} 帧"
+                    f"   |   共 {getattr(log, 'n_rows', 0)} 点（y_raw → ay）"
+                    f"   |   采样率 {fs_txt}（按 time_ms 估算）")
         elif runs:
             info = (f"{name}   |   {kind}  |   {log.point_total()} 测点 × "
                     f"{smax} 采样   |   共 {max(runs)} 次调平{drop_note}")
@@ -1636,7 +1644,7 @@ class ShellMixin:
         # 全局位置（跨测点连续编号）—— 滚轮 / 方向键翻的就是这个序号
         # 后面再带一句「本测点第几次」，滚轮时一眼看出这个点还剩多少次
         fmt = getattr(self.log, "fmt", "grid")
-        if fmt == "imu_csv":
+        if fmt in ("imu_csv", "yraw_csv"):
             lbl = blk.get("label") or ""
             self.pos_var.set(
                 f"第 {self.cur_idx + 1}/{self.log.n_blocks} 条"
@@ -1685,11 +1693,18 @@ class ShellMixin:
             extra = f"连续采样 · 共 {blk.get('rows', 0)} 点"
             if getattr(self, "_wave_downsampled", False):
                 extra += " · 波形按像素压缩显示，放大可看细节"
+        elif fmt == "yraw_csv":
+            fs = blk.get("fs")
+            fs_txt = (f" · 采样率 {float(fs):.1f} Hz"
+                      if fs is not None and np.isfinite(float(fs)) else "")
+            extra = f"逐帧采集 · 共 {blk.get('rows', 0)} 点{fs_txt}"
+            if getattr(self, "_wave_downsampled", False):
+                extra += " · 波形按像素压缩显示，放大可看细节"
         else:
             extra = f"第 {blk['sample']} 次采样    z={blk['z']:.4f}"
         rev = "    倒序" if self.reverse_var.get() else ""
         # 有的老日志（扁平记录、没有 POINT 分组头）没有 X/Y，别让它炸
-        if fmt == "imu_csv" and blk.get("label"):
+        if fmt in ("imu_csv", "yraw_csv") and blk.get("label"):
             coord = f"({blk['label']})"
         elif blk.get("x") is None or blk.get("y") is None:
             coord = "(无坐标)"

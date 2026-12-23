@@ -58,7 +58,7 @@ def scan_az_tails(log, ch="az", base=32, tail=64):
     ok = np.zeros(n, dtype=bool)
     if not n:
         return Y, ok
-    if getattr(log, "fmt", "") == "imu_csv":
+    if getattr(log, "fmt", "") in ("imu_csv", "yraw_csv"):
         from analyzer.config import IMU_CHANNELS, IMU_COL0
         if ch not in IMU_CHANNELS:
             return Y, ok

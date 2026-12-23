@@ -100,7 +100,7 @@ class TablePageMixin:
         # 实时采集 CSV 是连续采样，整条通道本来就有几千上万点；
         # 固件那个 650 点上限只针对 probe 单次触发缓冲，别在这里误报。
         if (n_imu is not None and n_imu > IMU_LOG_CAP
-                and fmt != "imu_csv"):
+                and fmt not in ("imu_csv", "yraw_csv")):
             over = f"本块 IMU {n_imu} 点，超过固件上限 {IMU_LOG_CAP}"
             hint = (hint + "　" + over) if hint else over
         try:

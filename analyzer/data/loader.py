@@ -8,21 +8,34 @@ import os
 import threading
 import numpy as np
 
-from analyzer.data.models import GridLog, ImuCsvLog, PointLog, PresbufLog, ProbeLog, ProbeTimingLog, TimeLog
+from analyzer.data.models import GridLog, ImuCsvLog, PointLog, PresbufLog, ProbeLog, ProbeTimingLog, TimeLog, YRawCsvLog
 from analyzer.data.parse import _PROBE_TICK_HZ, _TICK_WRAP, _TIMELOG_RE, _imu_forward, _is_presbuf_head, _parse_block_text, _parse_point_block, _parse_probe_text
 from analyzer.config import IMU_CHANNELS, _POINT_HEAD_RE, _PROBE_RE, _PT_RE
 
-__all__ = ["BATCH_EXTS", "scan_log_folder", "parse_probe_timing", "_empty_timing", "merge_probe_timing", "load_log", "is_grid_log", "FolderLog", "is_imu_csv"]
+__all__ = ["BATCH_EXTS", "scan_log_folder", "parse_probe_timing", "_empty_timing", "merge_probe_timing", "load_log", "is_grid_log", "FolderLog", "is_imu_csv", "is_yraw_csv"]
 
 
 _IMU_CSV_HEAD = (b"seq,ts_us,ax_raw,ay_raw,az_raw,"
                  b"gx_raw,gy_raw,gz_raw,")
+# 逐帧单轴加速度 CSV：frame,capture_id,sample,time_ms,y_raw
+_YRAW_CSV_COLS = ("frame", "capture_id", "sample", "time_ms", "y_raw")
 
 
 def is_imu_csv(head):
     """文件头是不是实时采集自动保存的 IMU CSV。"""
     h = head.lstrip(b"\xef\xbb\xbf").lstrip()
     return h.startswith(_IMU_CSV_HEAD)
+
+
+def is_yraw_csv(head):
+    """文件头是不是逐帧单轴加速度 CSV（frame,capture_id,sample,time_ms,y_raw）。"""
+    h = head.lstrip(b"\xef\xbb\xbf").lstrip()
+    line = h.split(b"\n", 1)[0].split(b"\r", 1)[0]
+    try:
+        cols = tuple(c.strip().lower() for c in line.decode("ascii").split(","))
+    except UnicodeDecodeError:
+        return False
+    return cols == _YRAW_CSV_COLS
 
 
 def is_grid_log(path, probe=8192):
@@ -37,6 +50,8 @@ def is_grid_log(path, probe=8192):
     except OSError:
         return False
     if is_imu_csv(head):
+        return True
+    if is_yraw_csv(head):
         return True
     if b"PRTOUCH_GRID_LOG" in head:
         return True
@@ -140,6 +155,8 @@ def load_log(path, probe=65536):
         head = b""
     if is_imu_csv(head):
         return ImuCsvLog(path)
+    if is_yraw_csv(head):
+        return YRawCsvLog(path)
     if _TIMELOG_RE.search(head) is not None:
         return TimeLog(path)
     if _PROBE_RE.search(head) is not None or b"probe at X=" in head:
@@ -193,7 +210,7 @@ def scan_log_folder(root, exts=BATCH_EXTS):
                         head = fh.read(512)
                 except OSError:
                     continue
-                if not is_imu_csv(head):
+                if not (is_imu_csv(head) or is_yraw_csv(head)):
                     continue          # 其他 CSV（导出表等）不混进日志批处理
             try:
                 size = os.path.getsize(full)
@@ -428,12 +445,13 @@ class FolderLog:
                 return self._cache_data
         blk = self.blocks[idx]
         fmt = blk.get("fmt")
-        if fmt == "imu_csv":
+        if fmt in ("imu_csv", "yraw_csv"):
             src = blk.get("path")
             with self._cache_lock:
                 clog = self._csv_logs.get(src)
             if clog is None:
-                newlog = ImuCsvLog(src)
+                newlog = (YRawCsvLog(src) if fmt == "yraw_csv"
+                          else ImuCsvLog(src))
                 with self._cache_lock:
                     clog = self._csv_logs.setdefault(src, newlog)
             try:

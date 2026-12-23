@@ -349,9 +349,9 @@ class BstPanel(tk.Frame):
         self._close_head_fh()      # 块头读完了，句柄不用一直占着
 
         if not seen:
-            if getattr(log, "fmt", "") == "imu_csv":
+            if getattr(log, "fmt", "") in ("imu_csv", "yraw_csv"):
                 self._draw_empty(
-                    "这是 IMU 实时采集 CSV（连续采样）。\n"
+                    "这是连续采样 / 逐帧加速度 CSV。\n"
                     "文件里没有块头指标（bst_zoft 等），\n"
                     "偏移页需要带块头字段的日志。")
             else:

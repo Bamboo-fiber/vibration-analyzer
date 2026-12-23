@@ -362,6 +362,13 @@ class FilterPanel(tk.Frame):
     def on_show(self):
         """切到本页 / 换文件时调用。"""
         log = getattr(self.viewer, "log", None)
+        # 默认 az 不一定有（只有 ay 的逐帧加速度 CSV 等）→ 换成本文件第一路
+        chans = list(getattr(log, "imu_channels", None) or [])
+        if chans and self.chan_var.get() not in chans:
+            try:
+                self.chan_var.set(chans[0])
+            except tk.TclError:
+                pass
         path = getattr(log, "path", "") or ""
         if path != self._path:
             self.scan(force=True)
@@ -378,7 +385,7 @@ class FilterPanel(tk.Frame):
             return None
         if not getattr(log, "blocks", None):
             return None
-        if getattr(log, "fmt", "") not in ("probe", "imu_csv"):
+        if getattr(log, "fmt", "") not in ("probe", "imu_csv", "yraw_csv"):
             return None
         chans = getattr(log, "imu_channels", None) or []
         if self.chan_var.get() not in chans:

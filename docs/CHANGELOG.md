@@ -31,6 +31,37 @@ and is not renumbered:
 
 ## Entries
 
+### 2.7.0 — 2026-12-23 · Per-frame single-axis acceleration CSV (`y_raw`) support, sampling rate from `time_ms`
+
+`APP_VERSION` 2.6.14 → **2.7.0**. No firmware change.
+
+- **New log format `yraw_csv`** for the bed-mesh export
+  `frame,capture_id,sample,time_ms,y_raw` (e.g. `BED_MESH_CALIBRATE_y_raw.csv`,
+  86 frames / 257,158 rows in the sample file). The header alone selects
+  `YRawCsvLog` (`analyzer/data/models.py`); `load_log` / `is_grid_log` /
+  folder scanning accept it, and `FolderLog` reloads frames through the same
+  cached CSV log path as `imu_csv`.
+- **Only acceleration.** `y_raw` is the IC's raw Y-axis acceleration (verified
+  point-for-point against the sibling `presbuf.log`: the last 64 values of
+  frame 1 equal the log's `accel_y`). It is exposed as the single IMU channel
+  `ay`; the other five axes are NaN, `has_strain = False`. Each frame is one
+  point and one block (`sample = 1`), `x = frame, y = 0`, label `帧 N`,
+  since the CSV carries no X/Y coordinates.
+- **Sampling rate computed from `time_ms`.** The column is milliseconds
+  relative to the trigger (negative, e.g. `-1522.15 … -0.15 ms`), converted
+  to seconds and passed through `_estimate_fs` (mode of inter-sample
+  interval). All 86 frames measure `dt = 0.5 ms` → **2000 Hz**; the log keeps
+  per-frame `fs` in each block and the file-wide median in `log.fs`.
+- UI: the file info bar shows frame count, point count, `y_raw → ay` and
+  `采样率 2000.0 Hz（按 time_ms 估算）`; the waveform title / position line
+  name the frame and per-frame fs; the Calculate tab's default expression
+  falls back to `ay`, and the Filter tab auto-picks the first available
+  channel instead of assuming `az`. Mesh / Timeline / Offset pages show the
+  same "no timestamps / no mesh / no header metrics" notices as `imu_csv`.
+- `tests/smoke.py`: new generator `make_yraw_csv`, header/format/channel/fs
+  assertions (dt 0.5 ms → 2000 Hz), folder indexing, and a GUI pass over the
+  Calculate + Statistics tabs on a synthetic 3-frame × 400-point CSV.
+
 ### 2.6.14 — 2026-12-23 · Per-block notch table no longer silently degrades to one shared formula
 
 `APP_VERSION` 2.6.13 → **2.6.14**. No firmware change.

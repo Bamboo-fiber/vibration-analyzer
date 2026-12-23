@@ -12,9 +12,10 @@ import numpy as np
 from analyzer.data.parse import _CHAN_SCAN_LIMIT, _PRESBUF_SEP_RE, _POINT_LINE_RE, _POINT_MARK, _PROBE_CHAN_ALIASES, _PROBE_CHAN_SCAN, _PROBE_DT_END_Z_RE, _PROBE_DT_Z_IMU_RE, _PROBE_END_TICK_RE, _PROBE_IAZ_RE, _PROBE_IMU_RANGE_RE, _PROBE_IMU_START_RE, _PROBE_NLOG_RE, _PROBE_REF_TICK_RE, _PROBE_REF_TIME_RE, _PROBE_STRAIN_SCAN, _PROBE_TICK_HZ, _PROBE_T_IMU_RE, _PROBE_T_TRIG_RE, _PROBE_T_Z_RE, _PROBE_ZCT_RE, _PROBE_Z_START_RE, _REC_MARK, _TICK_WRAP, _TIME_KV_RE, _imu_forward, _parse_block_text, _parse_point_block, _parse_probe_text
 from analyzer.dsp.basic import _cluster_coords
 from analyzer.dsp.mesh import _MESH_BLOCK_MAX, _MESH_MARK, _parse_mesh_block
-from analyzer.config import IMU_CHANNELS, IMU_SENSOR_NAMES, _HEADER_RE, _KV_PAIR_RE, _PROBE_MARK, _PROBE_RE, _PROBE_RUN_RE, _PT_MARK, _PT_RE
+from analyzer.dsp.spectrum import _estimate_fs
+from analyzer.config import IMU_CHANNELS, IMU_COL0, IMU_SENSOR_NAMES, _HEADER_RE, _KV_PAIR_RE, _PROBE_MARK, _PROBE_RE, _PROBE_RUN_RE, _PT_MARK, _PT_RE
 
-__all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTimingLog", "ImuCsvLog"]
+__all__ = ["GridLog", "ProbeLog", "PresbufLog", "PointLog", "TimeLog", "ProbeTimingLog", "ImuCsvLog", "YRawCsvLog"]
 
 
 _PROBE_NOTCH_RE = re.compile(rb"(?m)^notch_freq_hz:[ \t]*([^\r\n]*)")
@@ -1302,6 +1303,222 @@ class ImuCsvLog:
             imu[:, 0] = seq[a:b]
             imu[:, 1] = t[a:b]
             imu[:, 2:8] = raw[a:b]
+        strain = np.empty((0, 3), dtype=float)
+        with self._cache_lock:
+            self._cache_idx = idx
+            self._cache_data = (strain, imu)
+        return strain, imu
+
+    def load_point_all(self, point):
+        idxs = [i for i, b in enumerate(self._blocks) if b["point"] == point]
+        if not idxs:
+            return (np.empty((0, 3)), np.empty((0, 8)),
+                    np.empty((0,), dtype=int))
+        imu_parts, samples = [], []
+        for i in idxs:
+            _strain, imu = self.load_block(i)
+            if len(imu):
+                imu_parts.append(imu)
+            samples.append(self._blocks[i]["sample"])
+        imu = (np.vstack(imu_parts) if imu_parts
+               else np.empty((0, 8), dtype=float))
+        return (np.empty((0, 3)), imu, np.asarray(samples, dtype=int))
+
+    def close(self):
+        self._cache_idx = None
+        self._cache_data = None
+
+
+class YRawCsvLog:
+    """逐帧加速度原始值 CSV：`frame,capture_id,sample,time_ms,y_raw`。
+
+    一份文件里有若干帧（`frame` 编号，每帧一个 `capture_id`），每帧是一段
+    独立采集，只有**一路加速度** `y_raw`（raw ADC，就是 presbuf 日志里的
+    `accel_y`；已逐点核对过：同一帧尾部 64 点与 presbuf 的 `accel_y` 一致）。
+
+    口径约定：
+      · 一帧 = 一个测点 + 一块（`sample` 恒为 1）。CSV 没有 X/Y 坐标，
+        横坐标就用帧号（`x = frame, y = 0`），统计页热点图按 1×N 排开。
+      · 时间列 `time_ms`（毫秒，可为由触发时刻倒推的负值）统一换算成秒：
+        `t_s = time_ms / 1000`，保留原时间基准不平移。
+      · 只有 `ay` 有数据，其余五轴填 NaN（`imu_channels = ["ay"]`）。
+      · 采样率**从 time_ms 逐帧估算**（`_estimate_fs`，按点间隔众数定基准）：
+        0.5 ms 一点 → 2000 Hz。`self.fs` 是各帧中位数，块元信息里的 `fs`
+        是该帧自己的值；没有可用时间列时为 NaN。
+    """
+
+    fmt = "yraw_csv"
+    strain_name = "应变片"
+
+    _REQUIRED = ("frame", "capture_id", "sample", "time_ms", "y_raw")
+    # imu 列序 [序号, t_s, ax, ay, az, gx, gy, gz]
+    _AY_COL = IMU_COL0 + IMU_CHANNELS.index("ay")
+
+    def __init__(self, path):
+        self.path = path
+        self.fmt = "yraw_csv"
+        self.strain_name = "应变片"
+        self.imu_channels = ["ay"]
+        self.has_strain = False
+        self.runs = []
+        self._run_first = {}
+        self.mesh_blocks = []
+        self.dropped = 0
+        self.bad_rows = 0
+        self.n_rows = 0
+        self.fs = float("nan")     # 全文件采样率（各帧中位数，Hz）
+        self._cache_idx = None
+        self._cache_data = None
+        self._cache_lock = threading.Lock()
+        self._blocks = []
+        self._points = []
+        self._by_ps = {}
+        self._series = {}          # point -> (seq, t_s, y)
+        self._build_index()
+
+    def _build_index(self):
+        with open(self.path, "r", encoding="utf-8-sig", newline="") as f:
+            rd = csv.reader(f)
+            try:
+                header = next(rd)
+            except StopIteration:
+                header = []
+            header = [h.strip() for h in header]
+            idx = {name: i for i, name in enumerate(header)}
+            if any(name not in idx for name in self._REQUIRED):
+                raise ValueError("不是逐帧加速度 CSV（缺少必要列）")
+            fi, ci = idx["frame"], idx["capture_id"]
+            si, ti, yi = idx["sample"], idx["time_ms"], idx["y_raw"]
+            width = max(idx.values(), default=-1)
+            order = []
+            frames = {}
+            capture = {}
+            for row in rd:
+                if len(row) < width + 1:
+                    self.bad_rows += 1
+                    continue
+                try:
+                    fr = row[fi].strip()
+                    cap = row[ci].strip()
+                    sv = float(row[si])
+                    tv = float(row[ti])
+                    yv = float(row[yi])
+                except (ValueError, IndexError):
+                    self.bad_rows += 1
+                    continue
+                if not fr or not (np.isfinite(tv) and np.isfinite(yv)):
+                    self.bad_rows += 1
+                    continue
+                if fr not in frames:
+                    frames[fr] = []
+                    capture[fr] = cap
+                    order.append(fr)
+                frames[fr].append((sv, tv, yv))
+
+        if not order:
+            raise ValueError("CSV 里没有可用的加速度数据行")
+
+        def _sort_key(fr):
+            try:
+                return (0, float(fr), fr)
+            except ValueError:
+                return (1, 0.0, fr)
+
+        def _frame_num(fr):
+            try:
+                return float(fr)
+            except ValueError:
+                return None
+
+        self._points = []
+        self._blocks = []
+        self._by_ps = {}
+        self._series = {}
+        fs_vals = []
+        total_rows = 0
+        ordered = sorted(order, key=_sort_key)
+        for k, fr in enumerate(ordered, 1):
+            rows = frames[fr]
+            rows.sort(key=lambda r: r[0])
+            arr = np.asarray(rows, dtype=float)
+            n = len(arr)
+            if not n:
+                continue
+            total_rows += n
+            seq = arr[:, 0] + 1.0          # sample 从 0 起 → 显示成 1..N
+            t = arr[:, 1] / 1000.0         # time_ms → 秒
+            y = arr[:, 2]
+            fs = _estimate_fs(t) if n >= 3 else None
+            if fs is not None and np.isfinite(fs) and fs > 0:
+                fs_vals.append(float(fs))
+            else:
+                fs = float("nan")
+            num = _frame_num(fr)
+            x = num if num is not None else float(k)
+            label = f"帧 {fr}"
+            self._series[k] = (seq, t, y)
+            self._points.append({
+                "point": k, "x": x, "y": 0.0, "count": 1,
+                "frame": fr, "capture_id": capture[fr],
+                "label": label, "rows": n,
+            })
+            self._blocks.append({
+                "point": k, "point_total": len(ordered), "sample": 1,
+                "x": x, "y": 0.0, "z": 0.0, "frame": fr,
+                "capture_id": capture[fr], "label": label,
+                "fs": fs, "rows": n, "offset": 0,
+            })
+            self._by_ps[(k, 1)] = len(self._blocks) - 1
+        self.n_rows = total_rows
+        if fs_vals:
+            self.fs = float(np.median(fs_vals))
+
+    # ---------------- 查询 ----------------
+
+    @property
+    def n_blocks(self):
+        return len(self._blocks)
+
+    @property
+    def blocks(self):
+        return self._blocks
+
+    @property
+    def points(self):
+        return self._points
+
+    def point_total(self):
+        return len(self._points)
+
+    def sample_total(self, point):
+        for p in self._points:
+            if p["point"] == point:
+                return p["count"]
+        return 0
+
+    def find_block(self, point, sample):
+        return self._by_ps.get((point, sample))
+
+    def block_meta(self, idx):
+        return self._blocks[idx]
+
+    def first_block_of_run(self, run):
+        return None
+
+    # ---------------- 加载 ----------------
+
+    def load_block(self, idx):
+        with self._cache_lock:
+            if self._cache_idx == idx and self._cache_data is not None:
+                return self._cache_data
+        blk = self._blocks[idx]
+        seq, t, y = self._series[int(blk["point"])]
+        n = len(y)
+        imu = np.full((n, 8), np.nan, dtype=float)
+        if n:
+            imu[:, 0] = seq
+            imu[:, 1] = t
+            imu[:, self._AY_COL] = y
         strain = np.empty((0, 3), dtype=float)
         with self._cache_lock:
             self._cache_idx = idx
