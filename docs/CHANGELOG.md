@@ -31,6 +31,45 @@ and is not renumbered:
 
 ## Entries
 
+### 2.8.2 — 2026-12-23 · Spectrum peak labels, hide absent strain channel, stat all-records only, tree context menu, grouped quick ops, remove Time tab
+
+`APP_VERSION` 2.8.1 → **2.8.2**. No firmware change.
+
+- **Spectrum peak labels no longer pile up.** `SpectrumPanel` now collects peak
+  marks (frequency / amplitude) and places their `Hz` annotations after the
+  final canvas draw, when the actual renderer and layout are in place.
+  Candidates are tried nearest-first around each peak; labels avoid axes
+  bounds, the legend, already-placed labels, other peak markers and the data
+  curve itself, falling back to outer rings with a matching thin leader line.
+  Layout is recomputed on canvas resize / sync.
+- **Hide the strain channel when the data has none.** `has_strain` is now
+  derived from file content for legacy `GridLog` (`STRAIN,` segment required)
+  and scans the whole channel prefix for `PresbufLog`. When `_has_strain` is
+  false the wave page no longer builds the bottom strain axis, the table hides
+  the right strain table, the spectrum channel bar omits the strain checkbox,
+  limit targets / export channels exclude it, and the statistics detail box
+  omits its strain section. Mixed-format folders map `point` blocks' az data
+  onto the IMU `az` column instead of mislabelling it as 应变片; point-only
+  folders keep the existing single-channel 「IMU az」 display.
+- **Statistics always counts every record.** Removed the 「记录范围：全部记录 /
+  剔除应变片失败」 radiobuttons and `stat_scope_var`; `_stat_pick_rows` keeps
+  all SNR-finite rows and reports invalid-strain counts as information only.
+  CSV export / HTML report wording and the SG view notes were updated to
+  「含应变片失效 n 条」 (still included in the denominator).
+- **Directory tree right-click menu.** Right-clicking a file offers 「打开所在
+  文件夹（选中该文件）」, 「打开文件夹」, 「打开文件」 and 「复制路径」; right
+  clicking a folder opens it or copies its path. Uses Explorer `/select` on
+  Windows (xdg-open / startfile fallback elsewhere).
+- **Calculate page quick-op toolbar tidied.** Buttons now use uniform widths
+  (10 chars, 12 for 6-char label) and are grouped into two rows (基础运算 /
+  滤波 / 对消 / 组合 / 小波) with thin separators; 「对消诊断」 and 「自动频点
+  陷波」 moved from the top button row into the matching lower groups.
+- **Removed the Time tab.** Deleted `analyzer/extras/timeline.py` and the
+  `page_time` tab / `_ensure_time` wiring; opening a time-log now shows a
+  clear message. Tab count is now 10 (smoke updated); README/docs updated.
+- `tests/smoke.py` passes all checks (10 tabs, spectrum / stats / calc / CSV
+  flows unaffected).
+
 ### 2.8.1 — 2026-12-23 · Filter tab: accept `inf/nan` inside Calculate-page formula results (e.g. `baseline` head)
 
 `APP_VERSION` 2.8.0 → **2.8.1**. No firmware change.

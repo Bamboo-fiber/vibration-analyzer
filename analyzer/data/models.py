@@ -137,6 +137,9 @@ class GridLog:
                 "offset": m.start(),
             })
             pos = m.end()
+        # 老网格日志理论上都带应变片，但实际也有只采 IMU、没有 STRAIN 段的文件：
+        # 只有文件中真的出现 STRAIN, 段才当作有应变片通道，否则界面不显示它。
+        self.has_strain = re.search(rb"(?m)^STRAIN,", data) is not None
         del data
 
         self.dropped = 0
@@ -557,7 +560,9 @@ class PresbufLog(ProbeLog):
             ch for ch, aliases in _PROBE_CHAN_ALIASES.items()
             if any(a in have for a in aliases)
         ]
-        self.has_strain = bool(_PROBE_STRAIN_SCAN.search(head))
+        # 应变片看整份文件前 4MB（有的块有、有的块没有；别只盯第一块）
+        self.has_strain = bool(
+            _PROBE_STRAIN_SCAN.search(data[:_CHAN_SCAN_LIMIT]))
         self.mesh_blocks = []
         self.dropped = 0
         self.runs = []

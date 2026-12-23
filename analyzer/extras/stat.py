@@ -68,12 +68,12 @@ class StatPageMixin:
         前后分段、阈值和抽样。
         计算页按「绘图」后 `_calc_to_stat()` 会把公式原文和参数同步过来
         （存在 `_calc_prm`），底部灰色那行显示的就是计算页的公式。
-        统计页只留三个自己的开关：尾段 %（撞击段怎么切）、每点最多块（抽样）、
-        记录范围（要不要把应变片失效的那几条算进去）。
+        统计页只留两个自己的开关：尾段 %（撞击段怎么切）、每点最多块（抽样）。
+        应变片失效的记录不再剔除：全部记录都计入统计，失效条数只作为提示。
 
         SNR 阈值只改判据、不重算指标 —— 拖滑块热点图立刻跟着变。
-        「记录范围」也一样：应变片判据在后台算指标时就一并算好存在
-        `r["sg"]` 里了，切开关只是重新挑行，不重算。
+        应变片判据在后台算指标时就一并算好存在 `r["sg"]` 里了，重判只改
+        `sg`，不重算指标。
         """
         self._stat_rows = []   # 每块一行 {idx, point, x, y, sample, m:{通道: 指标}, sg}
         self._stat_key = None         # 参数指纹，变了才重算
@@ -197,8 +197,8 @@ class StatPageMixin:
                 "    （跳变和比值都过判据才算有效，绿 = 每次都对，红 = 基本没抬起）；\n"
                 "    右图 = SNR（和第一组一样，放在一起看「SG 失效的点 SNR 是不是也低」）；\n"
                 "    下面柱状图 = 每个点的台阶信噪比（跳变 ÷ 噪声）。\n"
-                "    这一组按**全部记录**算，不受「记录范围」影响——\n"
-                "    否则「剔除失效」会把失败的块先删掉，有效率永远是 100%。\n"
+                "    这一组始终按全部记录算（含应变片失效的块），不会把失败的块删掉，\n"
+                "    否则有效率永远是 100%。\n"
                 "\n"
                 "噪声频点：热床平面 / 分布：每个坐标的主导噪声频率，点格子看分布。\n"
                 "    每块真的跑一遍「自动找线」（峰/谱底 ≥ 10 才算一根），不是读公式。\n"
@@ -224,7 +224,7 @@ class StatPageMixin:
                 "    汇总表的中位/最大倍率把全部轮次合起来算；\n"
                 "    最后一列「建议阈值」= 当前阈值 × (该点中位 ÷ 全点中位)，\n"
                 "    比例夹在 0.5~2 之间，免得弱耦合点把阈值压进噪声里。\n"
-                "    这一组不套 SNR 判据、也不套应变片剔除 —— 倍率跟这两件事无关。\n"
+                "    这一组不套 SNR 判据、也不套应变片判据 —— 倍率跟这两件事无关。\n"
                 "    第一次切过来要重算一遍（每块多一次 base_sub，很快）。\n"
                 "\n"
                 "任意视图下都可以【点热点图里的一格】：\n"
@@ -384,31 +384,6 @@ class StatPageMixin:
                "\n"
                "「动态阈值」视图按「测点 × 轮次」抽，不是按测点抽 ——\n"
                "否则一个点 192 块抽 20 块，50 轮会只剩 20 轮，看不出每轮的趋势。")
-
-        # ---------- 记录范围：全算 / 剔除应变片失败 ----------
-        # 应变片末端没有离散台阶 = 调零失败，那条数据整条作废（IMU 是同一次
-        # 采集出来的，探头都没抬起，IMU 那条也不算数）。默认剔除；
-        # 切到「全部记录」可以看两种口径差多少。
-        tk.Label(r2, text="记录范围：", background=BAR_BG,
-                 font=F).pack(side=tk.LEFT, padx=(8, 0))
-        self.stat_scope_var = tk.StringVar(value="剔除应变片失败")
-        rb_scope = []
-        for _txt in ("全部记录", "剔除应变片失败"):
-            rb = ttk.Radiobutton(r2, text=_txt, value=_txt,
-                                 variable=self.stat_scope_var,
-                                 command=self._stat_render)
-            rb.pack(side=tk.LEFT, padx=(0, 4))
-            rb_scope.append(rb)
-        ToolTip(rb_scope[0],
-                "应变片末端没有离散台阶 = 调零失败，那条数据整条作废。\n"
-                "\n"
-                "剔除应变片失败（默认）：分母只数应变片有效的记录；\n"
-                "全部记录：把失效的也算进去，分母变大、成功率被拉低。\n"
-                "\n"
-                "判据是两条同时满足才算有效，具体阈值点右边「判据…」调：\n"
-                "    末端单点跳变 ≥ 阈值 ADC\n"
-                "    跳变 ÷ 基线噪声 ≥ 阈值\n"
-                "只影响挑哪些块，不重算指标，切过去热力图立刻变。")
 
         # 测点范围：只算前 N 个测点（0 = 全部算）。
         # 有的日志把补测点（±0.25 mm 偏移）也算进来，或者只想先看头 25 个标称
@@ -928,18 +903,11 @@ class StatPageMixin:
 
 
     def _stat_pick_rows(self, ch):
-        """挑出参与统计的块：通道有数据、SNR 有限，再按「记录范围」决定
-        要不要把应变片失效的那几条算进去。
+        """挑出参与统计的块：通道有数据、SNR 有限的全部记录。
 
-        应变片末端没有离散台阶 = 调零失败，那条数据整条作废——IMU 数据是
-        同一次采集里出来的，探头都没抬起，IMU 那条也不算数。但也要能随时
-        看到「全算」和「剔除后」差多少，所以做成两个开关，默认剔除。
-
-        返回 (rows, n_bad)。n_bad = 被判失效的条数；范围选「全部记录」时
-        它们仍然在 rows 里，n_bad 只用来在标题上提示。
+        应变片失效的记录同样计入统计（不再剔除），n_bad 只用来在标题 /
+        报告里提示「其中有多少条应变片失效」。返回 (rows, n_bad)。
         """
-        scope = getattr(self, "stat_scope_var", None)
-        drop = scope is None or scope.get() != "全部记录"
         rows, nbad = [], 0
         for r in (self._stat_rows or []):
             m = r.get("m") or {}
@@ -948,8 +916,6 @@ class StatPageMixin:
             sg = r.get("sg")
             if sg is not None and not sg.get("ok", True):
                 nbad += 1
-                if drop:
-                    continue
             rows.append(r)
         return rows, nbad
 
@@ -970,10 +936,10 @@ class StatPageMixin:
 
 
     def _stat_sg_rows(self):
-        """SG 视图用的行：**全部**算过的块（含失效），不受「记录范围」影响。
+        """SG 视图用的行：**全部**算过的块（含失效）。
 
-        为什么不能跟着「剔除应变片失败」走：那个开关会把失效的块先删掉，
-        剩下的全是 ok=True，有效率永远 100%，这张图就没意义了。
+        这里要的就是「有多少比例的块应变片有效」，所以不能先把失效的块
+        删掉，否则剩下的全是 ok=True，有效率永远 100%。
         顺手按当前判据重判一次 ok（只改 ok，jump / jr 早存好了，不用重算）。
         """
         out = []
@@ -1502,17 +1468,13 @@ class StatPageMixin:
                     if (r.get("ratio") or {}).get(ch) is not None]
             nbad = 0
         point_mode = self.stat_mode_var.get() == "当前测点"
-        # SG 视图看「全部记录」（含失效），和「记录范围」无关；
+        # SG 视图同样按全部记录（含失效）算；
         # 当前测点模式没有热点图，视图下拉是置灰的，不用算
         sgr = (self._stat_sg_rows()
                if (self._stat_view_mode() == "sg" and not point_mode) else [])
         if not rows and not sgr:
             if self._stat_busy:
                 self._stat_draw_msg("计算中…")
-            elif nbad:
-                self._stat_draw_msg(
-                    f"通道 {ch} 的 {nbad} 条记录全部因应变片失效被剔除\n"
-                    f"把「记录范围」切到「全部记录」可以看全量")
             elif not self._stat_rows and self._calc_excluded:
                 self._stat_draw_msg(
                     "参与计算的测点都被勾掉了\n"
@@ -2568,15 +2530,13 @@ class StatPageMixin:
           SG           —— 左应变片有效率、右 SNR，看「探头到底抬起来没有」，
                           下面的柱状图换成每个点的台阶信噪比（跳变 ÷ 噪声）。
                           SG 这组按**全部记录**算（`rows_all`，含失效），
-                          不受「记录范围」影响 —— 否则「剔除失效」会把失败的
-                          块先删掉，有效率永远是 100%，这张图就没意义了。
+                          不会先把失效的块删掉，否则有效率永远是 100%。
 
         返回 True = 画好了；False = 本文件没有网格坐标（调用方自己出提示）。
         导出 HTML 报告直接复用它 —— 报告里那张图和屏幕上这张一模一样，
         不会出现「界面上一套、报告里另一套」。
 
-        nbad = 因应变片失效被剔除的条数（范围选「全部记录」时也有值，
-        只是那些块还在 rows 里），写进标题让人一眼看出分母是怎么来的。
+        nbad = 应变片失效的条数（这些块仍留在 rows 里，只写进标题提示）。
         rows_all = SG 视图用的全量行；不给就退回 rows。
         """
         agg = self.stat_agg_var.get()
@@ -2719,10 +2679,7 @@ class StatPageMixin:
                     tot_in += 1
             if len(src) < tot_in:
                 samp = f"（抽样 ≤{capb}/点）"
-        scope = getattr(self, "stat_scope_var", None)
-        allrec = scope is not None and scope.get() == "全部记录"
-        sg_txt = (f"　含失效 {nbad} 条" if (nbad and allrec)
-                  else (f"　失效已剔除 {nbad} 条" if nbad else ""))
+        sg_txt = f"　含失效 {nbad} 条" if nbad else ""
         # 标题分两行：一行放网格和样本量，一行放这个视图的结论。
         # 挤成一行时（尤其 13 列那种日志）两边都会被裁掉。
         if sg_view:
@@ -3406,7 +3363,7 @@ class StatPageMixin:
         ax2.legend(fontsize=7.5)
 
         b = self.log.block_meta(self.cur_idx)
-        sg_txt = f"　已剔除应变片失效 {nbad} 条" if nbad else ""
+        sg_txt = f"　含应变片失效 {nbad} 条" if nbad else ""
         fig.suptitle(
             f"当前测点 {b['point']}/{b['point_total']}"
             f"（X={_fnum(b.get('x'), 1)}, Y={_fnum(b.get('y'), 1)}）"
@@ -3453,7 +3410,7 @@ class StatPageMixin:
             ), tag))
         self._stat_set_cols(self.stat_tree, heads, widths, body)
         self._stat_set_mode("grid")
-        sg_txt = (f"　已剔除应变片失效 {nbad} 条" if nbad else "")
+        sg_txt = (f"　含应变片失效 {nbad} 条" if nbad else "")
         try:
             self.stat_tbl_title.configure(
                 text=f"按测点汇总（{len(ag)} 个点，SNR ≥ {th:g}）{sg_txt}"
@@ -3510,9 +3467,7 @@ class StatPageMixin:
             # `_stat_render` 里已经靠 `_stat_pick_log` 把选中清掉了，
             # 所以走到这里就是「这个坐标确实没有数据」。
             self._stat_set_cols(self.stat_tree, ["提示"], [480],
-                                [(("该测点没有可用数据"
-                                   "（可能全部被判应变片失效，"
-                                   "把「记录范围」切到「全部记录」看看）",),
+                                [(("该测点在当前视图下没有可用数据",),
                                   "dim")])
             self._stat_set_mode("pick")
             self._stat_pick_sorted = []
@@ -3582,7 +3537,7 @@ class StatPageMixin:
 
         order = "降序" if desc else "升序"
         # 失效条数要按**这个测点**数，不能用全文件的 nbad ——
-        # 单点表里写「剔除 6 条」会让人以为这 6 条是这个点的
+        # 单点表里写「含失效 6 条」才不会让人以为这 6 条是别的点的
         nb_pt = 0
         for r in (self._stat_rows or []):
             g = r.get("sg")
@@ -3593,7 +3548,7 @@ class StatPageMixin:
             if (abs(float(r["x"]) - x0) < 1e-6
                     and abs(float(r["y"]) - y0) < 1e-6):
                 nb_pt += 1
-        extra = f"（失效 {nb_pt} 条已剔除）" if (nb_pt and not sg_mode) else ""
+        extra = f"（含失效 {nb_pt} 条）" if (nb_pt and not sg_mode) else ""
         try:
             self.stat_tbl_title.configure(
                 text=f"测点 {rp[0].get('point')}（X={x0:g}, Y={y0:g}）"
@@ -3697,7 +3652,7 @@ class StatPageMixin:
         rows, nbad = self._stat_pick_rows(ch)
         if self._stat_view_mode() == "ratio":
             # 和屏幕上的「动态阈值」视图保持同一批块：那一组不套 SNR 判据、
-            # 也不套应变片剔除（倍率跟这两件事无关）。不这样的话，
+            # 也不套应变片判据（倍率跟这两件事无关）。不这样的话，
             # 应变片判据把整份文件都判失效时，导出的 K 表会是空的。
             rows = [r for r in (self._stat_rows or [])
                     if (r.get("ratio") or {}).get(ch) is not None]
@@ -3753,9 +3708,7 @@ class StatPageMixin:
                 w.writerow(["# 通过判据", f"SNR >= {th:g}"])
                 w.writerow(["# 对齐方式", self.stat_align_var.get()])
                 w.writerow(["# 热力图视图", self.stat_view_var.get()])
-                scope = getattr(self, "stat_scope_var", None)
-                w.writerow(["# 记录范围",
-                            (scope.get() if scope else "剔除应变片失败")])
+                w.writerow(["# 统计范围", "全部记录（含应变片失效的记录）"])
                 _npt = int(self._stat_params().get("npt") or 0)
                 if _npt > 0:
                     w.writerow(["# 测点范围", f"只算前 {_npt} 个测点"])
@@ -3763,10 +3716,7 @@ class StatPageMixin:
                     w.writerow(["# 应变片失效",
                                 f"{nbad} 条（末端跳变 < {self._sg_jump:g} ADC "
                                 f"或 跳变/噪声 < {self._sg_jr:g}；"
-                                f"基线取前 n-{self._sg_flat} 点）"
-                                + ("，已剔除" if (scope is None or
-                                                scope.get() != "全部记录")
-                                   else "，仍计入")])
+                                f"基线取前 n-{self._sg_flat} 点），仍计入"])
                 w.writerow([])
                 w.writerow(["测点", "X", "Y", "块数", "样本min", "样本max",
                             "fs Hz", "窗口 ms", "峰位 %", "噪声", "撞击峰",
@@ -3871,7 +3821,7 @@ class StatPageMixin:
           频谱 → 幅值谱 / Welch / 时频图 + 主峰表
           偏移 → 明细 + 统计摘要 + 各点达标判定 + 探点热点图
           筛选 → 判据公式（默认 = 计算页公式）+ 四类统计 + 逐块结果 + 曲线图
-          波形 / 数据表 / 拐点 / 时间 / 网床 → 该页的图 + 表格（通用抓取）
+          波形 / 数据表 / 拐点 / 网床 / 筛选 → 该页的图 + 表格（通用抓取）
         图片走 base64 内嵌，报告是一个 .html 单文件，可以直接发出去。
         '''
         if self.log is None:
@@ -3889,7 +3839,6 @@ class StatPageMixin:
             str(getattr(self, "page_calc", "")): "calc",
             str(getattr(self, "page_knee", "")): "knee",
             str(getattr(self, "page_spec", "")): "spec",
-            str(getattr(self, "page_time", "")): "time",
             str(getattr(self, "page_mesh", "")): "mesh",
             str(getattr(self, "page_filter", "")): "filter",
             str(getattr(self, "page_bst", "")): "bst",
@@ -3897,7 +3846,7 @@ class StatPageMixin:
         page_key = page_map.get(cur, "stat")
         page_name = {"wave": "波形", "table": "数据表", "stat": "统计",
                      "calc": "计算", "knee": "拐点", "spec": "频谱",
-                     "time": "时间", "mesh": "网床", "filter": "筛选",
+                     "mesh": "网床", "filter": "筛选",
                      "bst": "偏移"}.get(page_key, page_key)
 
         parts = []
@@ -3929,8 +3878,6 @@ class StatPageMixin:
             peaks = np.asarray([r["m"][ch]["peak"] for r in rows], dtype=float)
             rate = float(np.mean(snrs >= th) * 100.0)
             npt = len({r["point"] for r in rows})
-            scope = getattr(self, "stat_scope_var", None)
-            allrec = scope is not None and scope.get() == "全部记录"
             calc = getattr(self, "_calc_prm", None)
             bb = (calc or {}).get("by_block") or {}
             bp = (calc or {}).get("by_point") or {}
@@ -3964,8 +3911,7 @@ class StatPageMixin:
                     ("撞击峰中位", _fmt(np.median(peaks), 0)),
                     ("统计块数", f"{snrs.size}"),
                     ("通道 / 阈值", f"{cname} ≥ {th:g}"),
-                    ("应变片失效", (f"{nbad} 条" + ("·仍计入" if allrec else "·已剔除"))
-                     if nbad else "无"),
+                    ("应变片失效", (f"{nbad} 条·仍计入") if nbad else "无"),
                 )) + "</div>")
 
             # ---------- 0 口径 ----------
@@ -3983,17 +3929,14 @@ class StatPageMixin:
                 '一次毛刺就会误触，用中位数会把这种风险藏起来。<br>'
                 f'热力图视图：{_esc(view_txt)}'
                 '（「数值」视图里格子数字是幅值；「SG」视图左图是应变片有效率、'
-                '右图是 SNR，按全部记录算，不受「记录范围」影响）<br>'
+                '右图是 SNR，按全部记录算）<br>'
                 f'统计量取{_esc(agg)}；每点最多算 '
                 f'{prm["capb"] if prm["capb"] else "全部"} 块'
                 '（大日志按等间隔抽样，热力图照样准）。<br>'
-                + (f'<b>应变片失效 {nbad} 条已剔除</b>：末端单点跳变 '
-                   f'&lt; {self._sg_jump:g} ADC 或 跳变 ÷ 基线噪声 '
-                   f'&lt; {self._sg_jr:g}'
-                   '（调零失败，整条作废，分母不含它们）。'
-                   if (nbad and not allrec) else
-                   (f'本报告按「全部记录」统计，其中 {nbad} 条应变片失效记录仍计在分母里。'
-                    if nbad else ''))
+                + (f'本报告按全部记录统计，其中 {nbad} 条应变片失效记录仍计在分母里：'
+                   f'末端单点跳变 &lt; {self._sg_jump:g} ADC 或 跳变 ÷ 基线噪声 '
+                   f'&lt; {self._sg_jr:g}。'
+                   if nbad else '')
                 + '</div>')
             # ---------- 1 统计 ----------
             parts.append("<h2>1　统计</h2>")
@@ -4290,14 +4233,14 @@ class StatPageMixin:
 
             # 其它页：抓该页的 figure + Treeview 表格
             page = getattr(self, {"wave": "page_wave", "table": "page_table",
-                                  "knee": "page_knee", "time": "page_time",
+                                  "knee": "page_knee",
                                   "mesh": "page_mesh",
                                   "filter": "page_filter"}.get(page_key, ""), None)
             fig = None
             if page_key == "wave":
                 fig = getattr(self, "fig", None)
             else:
-                _pa = {"knee": "knee_panel", "time": "time_panel",
+                _pa = {"knee": "knee_panel",
                        "mesh": "mesh_panel", "filter": "filter_panel"}.get(page_key)
                 if _pa:
                     _panel = getattr(self, _pa, None)
@@ -4587,7 +4530,7 @@ class StatPageMixin:
         if fmt == "probe":
             head = [
                 f"文件      : {self.log.path}",
-                f"格式      : 新采集固件 probe（应变片 + IMU 六轴）",
+                "格式      : 新采集固件 probe（probe 块）",
                 f"测点      : {blk['point']}/{blk['point_total']}"
                 f"{self._coord_text(blk)}",
                 f"采集序号  : 第 {blk['sample']} 次 / 共 "
@@ -4663,16 +4606,17 @@ class StatPageMixin:
                 lines.append("（本块没有采集到 IMU 数据）")
             lines.append("")
 
-        lines += ["", f"── {self._strain_name()}（{len(strain)} 点）──"]
-        if len(strain):
-            raw = strain[:, 2]
-            lines += [
-                f"最小     : {raw.min():.0f}",
-                f"最大     : {raw.max():.0f}",
-                f"均值     : {raw.mean():.2f}",
-                f"标准差   : {raw.std():.2f}",
-                f"峰峰值   : {raw.max() - raw.min():.0f}",
-            ]
+        if self._has_strain:
+            lines += ["", f"── {self._strain_name()}（{len(strain)} 点）──"]
+            if len(strain):
+                raw = strain[:, 2]
+                lines += [
+                    f"最小     : {raw.min():.0f}",
+                    f"最大     : {raw.max():.0f}",
+                    f"均值     : {raw.mean():.2f}",
+                    f"标准差   : {raw.std():.2f}",
+                    f"峰峰值   : {raw.max() - raw.min():.0f}",
+                ]
         self.stat_text.configure(state="normal")
         self.stat_text.delete("1.0", tk.END)
         self.stat_text.insert(tk.END, "\n".join(lines))

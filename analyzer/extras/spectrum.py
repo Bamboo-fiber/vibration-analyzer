@@ -65,6 +65,9 @@ class SpectrumPanel(tk.Frame):
         self._fs_auto = 0.0         # 上次自动估出来的 fs（用来判断是否被手改）
         self._t_src = None          # 时间列来源：imu / strain，换了要重估 fs
         self._fs_src = None         # 上一次算 fs 用的来源
+        self._peak_marks = []       # 主峰标注待放列表（画完后再按像素摆）
+        self._peak_annots = []      # 已经摆好的标注对象
+        self._relayout_job = None   # 画布尺寸变化后的重排句柄
         # 建面板时主窗口已经有框选了，就默认打开「标出选中段频段」
         self.sel_only_var = tk.BooleanVar(
             value=bool(getattr(viewer, "sel_time", None)))
@@ -269,6 +272,7 @@ class SpectrumPanel(tk.Frame):
         if event.width < 120 or event.height < 80:
             return
         self._adjust_layout()
+        self._schedule_peak_relayout()
         try:
             self.canvas.draw_idle()
         except Exception:   # noqa: BLE001
@@ -295,6 +299,7 @@ class SpectrumPanel(tk.Frame):
     def _sync_canvas(self):
         sync_canvas_size(self.canvas)
         self._adjust_layout()
+        self._schedule_peak_relayout(60)
 
     # ---------------- 通道勾选框 ----------------
 
@@ -517,6 +522,8 @@ class SpectrumPanel(tk.Frame):
                 self._sel_bands[label] = bands
 
         self._res = {}
+        self._peak_marks = []
+        self._peak_annots = []
         # 上一张图是对数频率轴时，matplotlib 清理坐标轴会因为默认的 0~1
         # 范围报几条无害的 UserWarning，这里直接压掉，避免控制台刷屏
         with warnings.catch_warnings():
@@ -545,6 +552,11 @@ class SpectrumPanel(tk.Frame):
         ax.tick_params(labelsize=8)
         self._adjust_layout()
         self.canvas.draw()
+        # 标注等最终排版画完、拿到实际渲染器后再摆：否则量到的文字框
+        # 和最终渲染位置对不上，低幅值处两个峰的标注会叠在一起。
+        if self._peak_marks:
+            self._place_peak_labels()
+            self.canvas.draw_idle()
 
         df = self._res.get("_df", 0.0)
         n = self._res.get("_n", 0)
@@ -626,22 +638,18 @@ class SpectrumPanel(tk.Frame):
                   borderaxespad=0.0, handlelength=1.6, columnspacing=1.2)
 
         # ---- 主峰标注（只标「标注通道」，否则六条线全是字）----
-        leg = ax.get_legend()
-        try:
-            renderer = self.fig.canvas.get_renderer()
-        except Exception:   # noqa: BLE001
-            renderer = None
-        placed = []         # 已经放好的标注框，后面的标注避开它们
+        self._peak_marks = []
         for label, f, y, amp, color in peak_info:
             if label != mark:
                 continue
             df = self._res[label]["df"]
+            fx_c, fy_c = (f[1:], y[1:]) if logx else (f, y)
             for j in _find_peaks(f, y, k=4, df=df):
                 ax.plot([f[j]], [y[j]], "o", ms=5, mfc="none",
                         mec=color, mew=1.4)
-                self._annotate_peak(ax, leg, renderer, float(f[j]),
-                                    float(y[j]), f"{f[j]:.1f}Hz", color,
-                                    placed)
+                self._peak_marks.append(
+                    (ax, float(f[j]), float(y[j]), f"{f[j]:.1f}Hz",
+                     color, fx_c, fy_c))
 
         # ---- 副图：能量累计 ----
         if ax2 is None:
@@ -666,80 +674,202 @@ class SpectrumPanel(tk.Frame):
         ax2.grid(True, alpha=0.3)
         ax2.tick_params(labelsize=7.5)
 
-    def _annotate_peak(self, ax, leg, renderer, xv, yv, txt, color, placed=None):
-        """主峰频率标注：优先放在点上方，压到图例或出轴时自动换下方 / 左右。
+    @staticmethod
+    def _peak_label_candidates():
+        """标注候选偏移：(xytext, ha, va)。先近后远，先上下后左右。"""
+        out = [(0, 8, "center", "bottom"),
+               (0, -8, "center", "top"),
+               (-8, 0, "right", "center"),
+               (8, 0, "left", "center"),
+               (-7, 8, "right", "bottom"),
+               (7, 8, "left", "bottom"),
+               (-7, -8, "right", "top"),
+               (7, -8, "left", "top")]
+        for r in (16, 24, 34, 46, 60, 78):
+            d = r * 0.72
+            out += [
+                (0, r, "center", "bottom"),
+                (0, -r, "center", "top"),
+                (-r, 0, "right", "center"),
+                (r, 0, "left", "center"),
+                (-d, d, "right", "bottom"),
+                (d, d, "left", "bottom"),
+                (-d, -d, "right", "top"),
+                (d, -d, "left", "top"),
+                (-r * 0.9, d, "right", "bottom"),
+                (r * 0.9, d, "left", "bottom"),
+                (-r * 0.9, -d, "right", "top"),
+                (r * 0.9, -d, "left", "top"),
+            ]
+        return out
 
-        原来固定「点上方 7 pt、居中」，高频主峰挤到右上角时会被图例盖住，
-        最边上的还会被画布裁掉；相邻两个峰的标注也会叠在一起。这里按实际
-        渲染框逐方向试，选第一个既不出坐标轴、不压图例、也不压其它标注的位置。
-        """
-        if placed is None:
-            placed = []
-        cands = (((0, 7), "center", "bottom"),
-                 ((0, -7), "center", "top"),
-                 ((-7, 0), "right", "center"),
-                 ((7, 0), "left", "center"),
-                 ((-7, 7), "right", "bottom"),
-                 ((7, 7), "left", "bottom"),
-                 ((-7, -7), "right", "top"),
-                 ((7, -7), "left", "top"),
-                 ((0, -16), "center", "top"),
-                 ((0, 14), "center", "bottom"))
-        try:
-            ax_bb = ax.get_window_extent(renderer) if renderer else None
-            fig_bb = self.fig.bbox if renderer else None
-            leg_bb = (leg.get_window_extent(renderer)
-                      if (renderer is not None and leg is not None) else None)
-        except Exception:   # noqa: BLE001
-            ax_bb = fig_bb = leg_bb = None
-        if ax_bb is None:
-            cands = cands[:1]
-
-        def make(off, ha, va):
-            return ax.annotate(txt, (xv, yv), textcoords="offset points",
-                               xytext=off, ha=ha, va=va,
-                               fontsize=7.5, color=color)
-
-        def hits(bb, other):
-            return not (bb.x1 < other.x0 - 1 or bb.x0 > other.x1 + 1
-                        or bb.y1 < other.y0 - 1 or bb.y0 > other.y1 + 1)
-
-        for off, ha, va in cands:
-            t = make(off, ha, va)
-            if ax_bb is None:
-                return
+    def _clear_peak_annots(self):
+        for t in getattr(self, "_peak_annots", None) or []:
             try:
-                bb = t.get_window_extent(renderer)
+                t.remove()
             except Exception:   # noqa: BLE001
-                return
-            inside = (bb.x0 >= ax_bb.x0 - 1 and bb.x1 <= ax_bb.x1 + 1
-                      and bb.y1 <= ax_bb.y1 + 1)
-            in_fig = (bb.x0 >= fig_bb.x0 - 1 and bb.x1 <= fig_bb.x1 + 1
-                      and bb.y0 >= fig_bb.y0 - 1
-                      and bb.y1 <= fig_bb.y1 + 1)
-            bad = (not inside or not in_fig
-                   or (leg_bb is not None and hits(bb, leg_bb))
-                   or any(hits(bb, pb) for pb in placed))
-            if not bad:
-                placed.append(bb)
-                return
-            t.remove()
-        # 全被挤住时退回点下方，至少不和图例、其它标注叠在一起
-        for off, ha, va in (((0, -7), "center", "top"),
-                            ((-10, -10), "right", "top"),
-                            ((10, -10), "left", "top")):
-            t = make(off, ha, va)
-            try:
-                bb = t.get_window_extent(renderer) if ax_bb is not None else None
-            except Exception:   # noqa: BLE001
-                bb = None
-            if bb is None or (leg_bb is not None and hits(bb, leg_bb)) \
-                    or any(hits(bb, pb) for pb in placed):
-                if bb is not None:
-                    t.remove()
-                continue
-            placed.append(bb)
+                pass
+        self._peak_annots = []
+
+    def _schedule_peak_relayout(self, delay=120):
+        """画布尺寸变了：等布局稳定后重新摆主峰标注。"""
+        if not getattr(self, "_peak_marks", None):
             return
+        if self._relayout_job is not None:
+            try:
+                self.after_cancel(self._relayout_job)
+            except Exception:   # noqa: BLE001
+                pass
+        self._relayout_job = self.after(delay, self._replot_peak_labels)
+
+    def _replot_peak_labels(self):
+        self._relayout_job = None
+        if not getattr(self, "_peak_marks", None):
+            return
+        try:
+            self.canvas.draw()
+            self._place_peak_labels()
+            self.canvas.draw_idle()
+        except Exception:   # noqa: BLE001
+            pass
+
+    def _place_peak_labels(self):
+        """按最终渲染后的像素位置摆放主峰频率标注。
+
+        旧做法在 ``plot()`` 还没画、坐标轴边界还会被 ``_adjust_layout`` 改掉
+        之前就量文字框，量到的位置和最终渲染对不上，低幅值处两个峰
+        （如 87.2Hz / 102.6Hz）的标注就叠在一起。现在等画布画完再摆：
+        依次避开坐标轴边界、图例、其它标注、峰点圆点和数据曲线本身；
+        近处放不下就往外挪一圈，并用同色细引线指回峰点。
+        """
+        self._clear_peak_annots()
+        marks = getattr(self, "_peak_marks", None) or []
+        if not marks:
+            return
+        try:
+            renderer = self.canvas.get_renderer()
+        except Exception:   # noqa: BLE001
+            return
+        fig_bb = self.fig.bbox
+        placed = []
+        peak_boxes = []
+        for ax, xv, yv, _txt, _color, _cx, _cy in marks:
+            try:
+                px = ax.transData.transform((xv, yv))
+                peak_boxes.append((px[0] - 6.0, px[1] - 6.0,
+                                   px[0] + 6.0, px[1] + 6.0))
+            except Exception:   # noqa: BLE001
+                peak_boxes.append(None)
+
+        def overlap(a, b, pad=0.0):
+            return not (a.x1 + pad < b.x0 or a.x0 - pad > b.x1
+                        or a.y1 + pad < b.y0 or a.y0 - pad > b.y1)
+
+        def hit_box(bb, box, pad=0.0):
+            return not (bb.x1 + pad < box[0] or bb.x0 - pad > box[2]
+                        or bb.y1 + pad < box[1] or bb.y0 - pad > box[3])
+
+        curve_cache = {}
+        cands = self._peak_label_candidates()
+        for k, (ax, xv, yv, txt, color, cx, cy) in enumerate(marks):
+            try:
+                ax_bb = ax.get_window_extent(renderer)
+            except Exception:   # noqa: BLE001
+                continue
+            leg = ax.get_legend()
+            try:
+                leg_bb = (leg.get_window_extent(renderer)
+                          if leg is not None else None)
+            except Exception:   # noqa: BLE001
+                leg_bb = None
+            pts = None
+            if cx is not None and cy is not None:
+                key = id(ax)
+                if key not in curve_cache:
+                    try:
+                        xy = np.column_stack([np.asarray(cx, dtype=float),
+                                              np.asarray(cy, dtype=float)])
+                        curve_cache[key] = ax.transData.transform(xy)
+                    except Exception:   # noqa: BLE001
+                        curve_cache[key] = None
+                pts = curve_cache[key]
+            try:
+                ann = ax.annotate(txt, (xv, yv), textcoords="offset points",
+                                  xytext=(0, 8), ha="center", va="bottom",
+                                  fontsize=7.5, color=color, zorder=6)
+            except Exception:   # noqa: BLE001
+                continue
+            others = [b for j, b in enumerate(peak_boxes)
+                      if b is not None and j != k]
+            chosen = None
+            best = None
+            for sx, sy, ha, va in cands:
+                off = (sx, sy)
+                try:
+                    ann.set_position(off)
+                    ann.set_ha(ha)
+                    ann.set_va(va)
+                    bb = ann.get_window_extent(renderer)
+                except Exception:   # noqa: BLE001
+                    continue
+                outside = not (bb.x0 >= ax_bb.x0 + 1
+                               and bb.x1 <= ax_bb.x1 - 1
+                               and bb.y0 >= ax_bb.y0 + 1
+                               and bb.y1 <= ax_bb.y1 - 1
+                               and bb.x0 >= fig_bb.x0
+                               and bb.x1 <= fig_bb.x1
+                               and bb.y0 >= fig_bb.y0
+                               and bb.y1 <= fig_bb.y1)
+                on_label = any(overlap(bb, pb, 2.0) for pb in placed)
+                on_legend = (leg_bb is not None
+                             and overlap(bb, leg_bb, 2.0))
+                on_peak = any(hit_box(bb, pb, 1.0) for pb in others)
+                curve_hits = 0
+                if pts is not None and len(pts):
+                    curve_hits = int(np.count_nonzero(
+                        (pts[:, 0] >= bb.x0 - 2.0)
+                        & (pts[:, 0] <= bb.x1 + 2.0)
+                        & (pts[:, 1] >= bb.y0 - 2.0)
+                        & (pts[:, 1] <= bb.y1 + 2.0)))
+                penalty = (5000 if outside else 0)
+                penalty += 3000 if on_label else 0
+                penalty += 1500 if on_legend else 0
+                penalty += 400 if on_peak else 0
+                penalty += min(curve_hits, 30) * 8
+                if penalty == 0:
+                    chosen = (off, ha, va, bb)
+                    break
+                if best is None or penalty < best[0]:
+                    best = (penalty, off, ha, va, bb)
+            if chosen is None and best is not None:
+                _p, off, ha, va, bb = best
+                chosen = (off, ha, va, bb)
+            if chosen is None:
+                ann.remove()
+                continue
+            off, ha, va, bb = chosen
+            ann.set_position(off)
+            ann.set_ha(ha)
+            ann.set_va(va)
+            dist = (off[0] ** 2 + off[1] ** 2) ** 0.5
+            if dist > 10.5:
+                # 挪远了就画一条同色细引线，指回峰点
+                try:
+                    ann.remove()
+                except Exception:   # noqa: BLE001
+                    pass
+                try:
+                    ann = ax.annotate(
+                        txt, (xv, yv), textcoords="offset points",
+                        xytext=off, ha=ha, va=va, fontsize=7.5,
+                        color=color, zorder=6,
+                        arrowprops=dict(arrowstyle="-", color=color,
+                                        lw=0.65, alpha=0.75,
+                                        shrinkA=0.0, shrinkB=2.5))
+                except Exception:   # noqa: BLE001
+                    continue
+            self._peak_annots.append(ann)
+            placed.append(bb)
 
 
     def _plot_spectrogram(self, ax, sigs, fs, win, detrend, seg, mark):

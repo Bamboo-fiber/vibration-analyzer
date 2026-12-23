@@ -56,7 +56,6 @@ vibration-analyzer/                 ← 仓库根（clone 下来的目录，路�
 | 计算 | `analyzer/extras/calc.py` | `CalcPanel` |
 | 拐点 | `analyzer/extras/knee.py` | `KneePanel` |
 | 频谱 | `analyzer/extras/spectrum.py` | `SpectrumPanel` |
-| 时间 | `analyzer/extras/timeline.py` | `TimePanel` |
 | 网床 | `analyzer/extras/mesh.py` | `MeshPanel` |
 | 筛选 | `analyzer/extras/filter.py` | `FilterPanel` |
 | 偏移 | `analyzer/extras/bst.py` | `BstPanel` |
@@ -81,12 +80,12 @@ vibration-analyzer/                 ← 仓库根（clone 下来的目录，路�
 | probe 块 | `=== probe at X=.., Y=.. run=N/M ===` | 应变片 64 点 + IMU 六轴 |
 | POINT 分组 | `=== POINT #N X=.. Y=.. ===` | 只有 IMU az 单通道 |
 | presbuf 块 | `##################` 分隔 + `imu_sensor:` / `imu_time:` / `accel_x..z` | 无坐标连续采集，IMU 加速度三轴（可带 cs1237），整份文件归为 1 个测点、按文件顺序全部显示 |
-| IMU 实时采集 CSV | `seq,ts_us,ax_raw,...,gz_raw,...,sensor`（`imu_datas/imu_*.csv`） | 实时采集自动保存的连续数据；按 `sensor` 拆成「通道一 / 通道二」两个可选测点，每个通道是一整条连续波形（不分段），使用 **原始值** `*_raw`。波形 / 数据表（超长时只展示前 2000 行，完整数据用导出 CSV）/ 统计 / 计算 / 拐点 / 频谱 / 筛选可处理；时间 / 网床 / 偏移因 CSV 没有触发时间、网床坐标或块头指标，会显示对应说明 |
+| IMU 实时采集 CSV | `seq,ts_us,ax_raw,...,gz_raw,...,sensor`（`imu_datas/imu_*.csv`） | 实时采集自动保存的连续数据；按 `sensor` 拆成「通道一 / 通道二」两个可选测点，每个通道是一整条连续波形（不分段），使用 **原始值** `*_raw`。波形 / 数据表（超长时只展示前 2000 行，完整数据用导出 CSV）/ 统计 / 计算 / 拐点 / 频谱 / 筛选可处理；网床 / 偏移因 CSV 没有网床坐标或块头指标，会显示对应说明 |
 | 逐帧加速度 CSV | `frame,capture_id,sample,time_ms,y_raw`（如 `BED_MESH_CALIBRATE_y_raw.csv`） | 每帧一段独立采集、只有单轴加速度 `y_raw`（raw ADC，对应 `ay`，其余五轴为空）；一帧 = 一个测点 + 一块，横坐标取帧号。`time_ms` 按毫秒换算成秒，并从逐点间隔估算采样率（本格式实测 0.5 ms → 2000 Hz）；只有 `ay` 一路可选，计算页默认公式自动落到 `ay` |
 
 > CSV 文件也可以在「打开」对话框里直接选择，或打开 `imu_datas/` 文件夹把多份采集一起合并查看；文件夹扫描会自动跳过不符合该表头的普通 CSV 导出表。
 
-标签页：波形、数据表、统计、计算、拐点、频谱、时间、网床、筛选、偏移、设备配置，外加嵌在波形页里的实时采集。
+标签页：波形、数据表、统计、计算、拐点、频谱、网床、筛选、偏移、设备配置，外加嵌在波形页里的实时采集。
 
 SNR 指标与计算页共用同一套 `energy_envelope()`：
 

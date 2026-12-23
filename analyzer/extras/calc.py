@@ -30,7 +30,7 @@ from analyzer.dsp.spectrum import (
 )
 from analyzer.dsp.wavelet import WAV_BASES, WAV_KINDS, WAV_NORMS, _cwt_power
 from analyzer.ui.kit import ToolTip, sync_canvas_size
-from analyzer.ui.labels import QUICK_OPS, VAR_DESC
+from analyzer.ui.labels import QUICK_GROUPS, QUICK_OPS, VAR_DESC
 
 __all__ = ["CalcPanel", "_scan_auto_notch"]
 
@@ -245,30 +245,6 @@ class CalcPanel(tk.Frame):
                    style="GV.TButton").pack(side=tk.LEFT, padx=4)
         ttk.Button(row, text="导出结果 CSV", command=self.export_csv,
                    style="GV.TButton").pack(side=tk.LEFT, padx=4)
-        b_diag = ttk.Button(row, text="对消诊断", command=self.cancel_diag,
-                            style="GV.TButton")
-        b_diag.pack(side=tk.LEFT, padx=4)
-        ToolTip(b_diag,
-                "看「自动对消」到底找到了哪几根线：频率、峰/谱底比值、幅值，\n"
-                "以及每减掉一根以后基线噪声降到多少。\n"
-                "还能扫前 N 块，看这个频率在一批数据里漂不漂。\n"
-                "不确定该不该用自动模式时，先点这里看一眼。")
-        b_auto = ttk.Button(row, text="自动频点陷波",
-                            command=self._auto_notch_click,
-                            style="GV.TButton")
-        b_auto.pack(side=tk.LEFT, padx=4)
-        ToolTip(b_auto,
-                "优先用日志里每块记录的 notch_freq_hz（固件扫出的 3 个频点），\n"
-                "给每个测点/轮次生成自己的陷波公式：\n"
-                "    diff(square(baseline(notch(notch(notch(az, f1, Q1, 1), f2, Q2, 1),\n"
-                "        f3, Q3, 1), 32, 64)))\n"
-                "口径与固件 pres_notch 触发判定一致：因果 RBJ 陷波（第4参数 1）→\n"
-                "64 窗前32点基线 → 平方 → 差分。\n"
-                "（没有 notch_freq_hz 的旧日志才退回按幅值谱扫描。）\n"
-                "每个频点的陷波总带宽固定 8 Hz（±4 Hz），Q 按 Q = f / 8 逐点算。\n"
-                "基线窗沿用当前表达式里的写法（没写就 32）。\n"
-                "表达式框显示当前块的公式；统计页按每块自己的频点算 SNR。\n"
-                "手动改表达式框任意字符（或换文件）就退出自适应。")
 
         # 高级区默认收起：滤波和小波加起来 200 多 px，收起来图能高一倍
         self._adv_on = tk.BooleanVar(value=False)
@@ -297,18 +273,66 @@ class CalcPanel(tk.Frame):
         self._build_var_buttons()
 
         ops = tk.Frame(tools, background=BAR_BG)
-        ops.pack(side=tk.TOP, fill=tk.X)
-        cols = 17          # 17 个按钮正好一行放完（原来 14 个/行，最后 3 个独占一行）
-        for i, (label, tpl, desc) in enumerate(QUICK_OPS):
-            r, c = divmod(i, cols)
-            # 中文一个字约等于两个 width 单位：3 字以内用 6 就够，
-            # 4 字（平滑差分 / 能量包络）要 8，5 字（一键去干扰）要 10，
-            # 否则按钮上的字会被截成「平滑差…」
-            wbtn = 6 + 2 * max(0, len(label) - 3)
-            btn = ttk.Button(ops, text=label, width=wbtn, style="Quick.TButton",
-                             command=lambda t=tpl: self.apply_quick(t))
-            btn.grid(row=r, column=c, padx=1, pady=1)
-            ToolTip(btn, f"{label}：{tpl.format(x='…')}\n{desc}")
+        ops.pack(side=tk.TOP, fill=tk.X, pady=(2, 3))
+        by_label = {lbl: (tpl, desc) for lbl, tpl, desc in QUICK_OPS}
+
+        def _add_btn(parent, label, width=10):
+            """快速运算按钮：统一宽度，整行留白一致。"""
+            if label == "对消诊断":
+                btn = ttk.Button(parent, text=label, width=width,
+                                 style="GV.TButton", command=self.cancel_diag)
+                ToolTip(btn,
+                        "看「自动对消」到底找到了哪几根线：频率、峰/谱底比值、幅值，\n"
+                        "以及每减掉一根以后基线噪声降到多少。\n"
+                        "还能扫前 N 块，看这个频率在一批数据里漂不漂。\n"
+                        "不确定该不该用自动模式时，先点这里看一眼。")
+            elif label == "自动频点陷波":
+                btn = ttk.Button(parent, text=label, width=width,
+                                 style="GV.TButton",
+                                 command=self._auto_notch_click)
+                ToolTip(btn,
+                        "优先用日志里每块记录的 notch_freq_hz（固件扫出的 3 个频点），\n"
+                        "给每个测点/轮次生成自己的陷波公式：\n"
+                        "    diff(square(baseline(notch(notch(notch(az, f1, Q1, 1), f2, Q2, 1),\n"
+                        "        f3, Q3, 1), 32, 64)))\n"
+                        "口径与固件 pres_notch 触发判定一致：因果 RBJ 陷波（第4参数 1）→\n"
+                        "64 窗前32点基线 → 平方 → 差分。\n"
+                        "（没有 notch_freq_hz 的旧日志才退回按幅值谱扫描。）\n"
+                        "每个频点的陷波总带宽固定 8 Hz（±4 Hz），Q 按 Q = f / 8 逐点算。\n"
+                        "基线窗沿用当前表达式里的写法（没写就 32）。\n"
+                        "表达式框显示当前块的公式；统计页按每块自己的频点算 SNR。\n"
+                        "手动改表达式框任意字符（或换文件）就退出自适应。")
+            else:
+                tpl, desc = by_label[label]
+                btn = ttk.Button(parent, text=label, width=width,
+                                 style="Quick.TButton",
+                                 command=lambda t=tpl: self.apply_quick(t))
+                ToolTip(btn, f"{label}：{tpl.format(x='…')}\n{desc}")
+            btn.pack(side=tk.LEFT, padx=2, pady=1)
+            return btn
+
+        def _add_sep(parent):
+            sep = tk.Frame(parent, background="#c9c9c9", width=1, height=22)
+            sep.pack(side=tk.LEFT, fill=tk.Y, padx=6, pady=2)
+            sep.pack_propagate(False)
+
+        used = set()
+        for row_i, row_groups in enumerate(QUICK_GROUPS):
+            ops_row = tk.Frame(ops, background=BAR_BG)
+            ops_row.pack(side=tk.TOP, fill=tk.X,
+                         pady=(0, 2) if row_i == 0 else 0)
+            for gi, (_gname, labels) in enumerate(row_groups):
+                if gi:
+                    _add_sep(ops_row)
+                for lbl in labels:
+                    used.add(lbl)
+                    # 「自动频点陷波」6 个字要宽一点，其余统一 10 个字宽
+                    _add_btn(ops_row, lbl,
+                             12 if len(lbl) > 5 else 10)
+        # 兜底：QUICK_OPS 里新增了但没归进 QUICK_GROUPS 的按钮，别丢
+        for lbl, _tpl, _desc in QUICK_OPS:
+            if lbl not in used:
+                _add_btn(ops, lbl, 12 if len(lbl) > 5 else 10)
 
         # ---- 高级区容器（轴噪声滤波 + 小波），默认不显示 ----
         self._adv = tk.Frame(bar, background=BAR_BG)

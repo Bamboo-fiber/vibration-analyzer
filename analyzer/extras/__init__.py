@@ -7,7 +7,6 @@
   计算                             calc.py                  CalcPanel        ~2175
   拐点                             knee.py                  KneePanel         ~540
   频谱                             spectrum.py              SpectrumPanel     ~765
-  时间                             timeline.py              TimePanel         ~750
   网床                             mesh.py                  MeshPanel         ~540
   筛选                             filter.py                FilterPanel       ~860
   偏移                             bst.py                   BstPanel         ~1215
@@ -16,7 +15,7 @@
 
 前三个（波形 / 数据表 / 统计）是 Mixin：它们要读写主窗口的状态（当前块、
 当前日志、画布、工具栏），所以直接混入 AnalyzerWindow（见 analyzer/app.py）。
-其余九页是独立的 tk.Frame 子类，由 ui/shell.py 在**第一次切到该页时**创建，
+其余八页是独立的 tk.Frame 子类，由 ui/shell.py 在**第一次切到该页时**创建，
 没打开过的页也就不占内存。
 
 窗口公共部分（工具栏、目录栏、查看栏、打开文件、刷新、导出）不属于任何一页，

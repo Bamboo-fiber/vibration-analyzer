@@ -534,8 +534,7 @@ def main():
         root.update()
         win._stat_pick = (75.0, 145.0)      # 第三块（x=75）那个测点
         win._stat_pick_log = win.log
-        # 这份合成日志的应变片台阶不满足判据，会整批被剔；切「全部记录」才能看表
-        win.stat_scope_var.set("全部记录")
+        # 这份合成日志的应变片台阶不满足判据：现在不再剔除失效记录，全部计入
         win._stat_render()
         root.update()
         kids = win.stat_tree.get_children()
@@ -1004,9 +1003,9 @@ def main():
         print("  FAIL 回调异常 %d 次" % len(errors))
         for e in errors[:3]:
             traceback.print_exception(*e)
-    if len(tabs) != 11:
+    if len(tabs) != 10:
         FAILS.append("页签数")
-        print("  FAIL 页签数应为 11，实际 %d" % len(tabs))
+        print("  FAIL 页签数应为 10，实际 %d" % len(tabs))
     if figs == 0:
         FAILS.append("出图")
         print("  FAIL 一张图都没画出来")

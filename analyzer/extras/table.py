@@ -69,11 +69,13 @@ class TablePageMixin:
         self.tree_strain.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb2.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # 默认两者都显示；没有 IMU 通道时只留右表（见 _apply_channel_layout）
+        # 默认两者都显示；没有 IMU 通道时只留右表，没有应变片通道时隐藏右表
+        # （见 _apply_channel_layout）
         self.imu_wrap.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
                            padx=(0, 6))
         self.strain_wrap.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         self._imu_visible = True
+        self._strain_visible = True
 
 
     def single_var_name(self):
@@ -158,6 +160,15 @@ class TablePageMixin:
                 self.imu_wrap.pack_forget()
             self._imu_visible = False
 
+        if self._has_strain:
+            if not getattr(self, "_strain_visible", True):
+                self.strain_wrap.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            self._strain_visible = True
+        else:
+            if getattr(self, "_strain_visible", True):
+                self.strain_wrap.pack_forget()
+            self._strain_visible = False
+
         # 提示文本：缺通道时说明一下，六轴齐全时不占地方
         missing = [c for c in IMU_CHANNELS if c not in imu]
         if not imu and self._has_strain:
@@ -167,6 +178,8 @@ class TablePageMixin:
             hint = (f"本文件只有 {have_txt} 有数据（{miss_txt} 未采集）"
                     if len(imu) > 1 else
                     f"本文件只采到 {have_txt}（{miss_txt} 未采集）")
+        elif not imu and not self._has_strain:
+            hint = "本文件没有 IMU 六轴，也没有应变片数据"
         else:
             hint = ""
         self._chan_hint = hint
@@ -215,7 +228,14 @@ class TablePageMixin:
 
         for row in self.tree_strain.get_children():
             self.tree_strain.delete(row)
+        try:
+            self._strain_title_lbl.configure(
+                text=f"{self._strain_name()}明细")
+        except (AttributeError, tk.TclError):
+            pass
         n_st = len(strain)
+        if not self._has_strain or not n_st:
+            return
         order_st = (range(n_st - 1, -1, -1) if rev else range(n_st))
         for i in islice(order_st, self.TABLE_MAX_ROWS):
             self.tree_strain.insert("", "end", values=(

@@ -10,7 +10,7 @@ import numpy as np
 
 from analyzer.data.models import GridLog, ImuCsvLog, PointLog, PresbufLog, ProbeLog, ProbeTimingLog, TimeLog, YRawCsvLog
 from analyzer.data.parse import _PROBE_TICK_HZ, _TICK_WRAP, _TIMELOG_RE, _imu_forward, _is_presbuf_head, _parse_block_text, _parse_point_block, _parse_probe_text
-from analyzer.config import IMU_CHANNELS, _POINT_HEAD_RE, _PROBE_RE, _PT_RE
+from analyzer.config import IMU_CHANNELS, IMU_COL0, _POINT_HEAD_RE, _PROBE_RE, _PT_RE
 
 __all__ = ["BATCH_EXTS", "scan_log_folder", "parse_probe_timing", "_empty_timing", "merge_probe_timing", "load_log", "is_grid_log", "FolderLog", "is_imu_csv", "is_yraw_csv"]
 
@@ -267,6 +267,7 @@ class FolderLog:
         self.n_failed = 0
         self.failed = []                  # [(path, 原因)]
         self.formats = {}                 # {'probe': 104, ...}
+        self._point_as_imu = False        # 混格式文件夹：point 块并进 IMU 的 az 列
         self.total_bytes = 0
         self._csv_logs = {}               # path -> ImuCsvLog（load_block 按需重读）
 
@@ -281,6 +282,7 @@ class FolderLog:
         chans = []
         fmts = {}
         strain_names = set()
+        has_point = False
 
         for fi, p in enumerate(self.paths):
             if should_stop is not None and should_stop():
@@ -304,7 +306,11 @@ class FolderLog:
                 for c in (getattr(log, "imu_channels", None) or []):
                     if c not in chans:
                         chans.append(c)
-                if getattr(log, "has_strain", False):
+                # point（采集记录）那一路其实是 IMU az，不是应变片；只有
+                # 整个文件夹都是 point 时才沿用「单通道 IMU az」的显示方式。
+                if fmt == "point":
+                    has_point = True
+                elif getattr(log, "has_strain", False):
                     self.has_strain = True
                     strain_names.add(str(getattr(log, "strain_name", "应变片")))
                 self.dropped += int(getattr(log, "dropped", 0) or 0)
@@ -396,14 +402,26 @@ class FolderLog:
             for k, no in sorted(pt_no.items(), key=lambda kv: kv[1])
         ]
 
+        # 混合格式（probe/presbuf/grid 与 point 同在一个文件夹）：point 块
+        # 的 64 点单通道并到 IMU 的 az 列，不再冒充「应变片」，也不占单通道位。
+        self._point_as_imu = bool(has_point
+                                  and any(f != "point" for f in fmts))
+        if self._point_as_imu and "az" not in chans:
+            chans.append("az")
         self.imu_channels = [c for c in IMU_CHANNELS if c in chans]
         self.formats = fmts
-        if fmts and set(fmts) == {"point"}:
+        if self._point_as_imu:
+            self.has_strain = bool(strain_names)
+            self.strain_name = ("应变片" if "应变片" in strain_names
+                                else (sorted(strain_names)[0]
+                                      if strain_names else "IMU az"))
+        elif has_point:
+            # 只有 point：唯一一路就是 IMU az
+            self.has_strain = True
             self.strain_name = "IMU az"
-        elif "应变片" in strain_names:
-            self.strain_name = "应变片"
         elif strain_names:
-            self.strain_name = sorted(strain_names)[0]
+            self.strain_name = ("应变片" if "应变片" in strain_names
+                                else sorted(strain_names)[0])
         # 调平（run）是每个文件自己的概念，合并后没有意义，这里不提供
         return True
 
@@ -471,8 +489,17 @@ class FolderLog:
             strain, imu, _kv = _parse_probe_text(raw.decode("utf-8", "ignore"))
             imu = _imu_forward(imu)
         elif fmt == "point":
-            strain = _parse_point_block(raw)
-            imu = np.empty((0, 8))
+            s = _parse_point_block(raw)
+            if self._point_as_imu:
+                # 混格式文件夹里的 point 块：az 放进 IMU 的 az 列，别当应变片
+                strain = np.empty((0, 3))
+                imu = np.full((len(s), 8), np.nan)
+                if len(s):
+                    imu[:, 0] = s[:, 0]
+                    imu[:, 1] = s[:, 1]
+                    imu[:, IMU_COL0 + IMU_CHANNELS.index("az")] = s[:, 2]
+            else:
+                strain, imu = s, np.empty((0, 8))
         else:
             strain, imu = _parse_block_text(raw.decode("utf-8", "ignore"))
 

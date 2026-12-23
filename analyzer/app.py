@@ -10,7 +10,7 @@
     StatPageMixin   统计页（SNR 热点图 / 当前测点叠加）           → analyzer/extras/stat.py
 
 其余页签的面板不在这里 import：切到那一页时由 shell 按需创建，
-各自来自 analyzer/extras/<页签>.py（计算 / 拐点 / 频谱 / 时间 / 网床 / 筛选 / 偏移 /
+各自来自 analyzer/extras/<页签>.py（计算 / 拐点 / 频谱 / 网床 / 筛选 / 偏移 /
 实时采集 / 设备配置）。
 
 日志格式、算法口径、帧协议等说明不在本文件——见 docs/使用说明.html 与各模块头注释。

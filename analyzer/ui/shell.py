@@ -8,6 +8,7 @@
 import csv
 import os
 import queue
+import subprocess
 import threading
 import numpy as np
 import tkinter as tk
@@ -26,7 +27,6 @@ from analyzer.extras.knee import KneePanel
 from analyzer.extras.live import ImuLivePanel
 from analyzer.extras.mesh import MeshPanel
 from analyzer.extras.spectrum import SpectrumPanel
-from analyzer.extras.timeline import TimePanel
 from analyzer.ui.kit import ToolTip, fit_geometry, setup_ttk_style
 from analyzer.ui.labels import VIEW_ITEMS, VIEW_LABEL
 from analyzer.ui.pointdrop import PointDrop
@@ -144,7 +144,7 @@ class ShellMixin:
                 "  · 停在计算页 → 表达式曲线 + 数值摘要\n"
                 "  · 停在频谱页 → 幅值谱 / 主峰表\n"
                 "  · 停在偏移页 → 明细 + 偏差 + 各点达标判定 + 探点热点图\n"
-                "  · 停在波形 / 数据表 / 拐点 / 时间 / 网床 / 筛选页\n"
+                "  · 停在波形 / 数据表 / 拐点 / 网床 / 筛选页\n"
                 "    → 该页当前的图 + 表格\n"
                 "\n"
                 "图片以 base64 内嵌，导出来是单个 .html，可以直接发人。")
@@ -263,11 +263,6 @@ class ShellMixin:
         nb.add(self.page_spec, text="  频谱  ")
         self.spec_panel = None
 
-        # ---- 时间（时间查日志：热床图 + 每次触发的明细，惰性创建） ----
-        self.page_time = tk.Frame(nb, bg="#f5f5f5")
-        nb.add(self.page_time, text="  时间  ")
-        self.time_panel = None
-
         # ---- 网床（每次调平结束的 25 点结果：实测面 + 拟合面，惰性创建） ----
         self.page_mesh = tk.Frame(nb, bg="#f5f5f5")
         nb.add(self.page_mesh, text="  网床  ")
@@ -354,6 +349,8 @@ class ShellMixin:
         # 选中即算：点中哪个文件就直接解析、出波形 / 频谱 / 计算曲线，
         # 不用再点「计算此文件」，也不用再点计算页的「绘图」
         self.dir_tree.bind("<<TreeviewSelect>>", self._on_dir_tree_select)
+        # 右键菜单：在资源管理器里打开文件所在目录（并选中该文件）/ 打开文件夹
+        self.dir_tree.bind("<Button-3>", self._on_dir_tree_menu)
 
 
     def _pick_dir_list(self):
@@ -474,6 +471,84 @@ class ShellMixin:
         node = self._dir_selected()
         if node and node["kind"] == "file":
             self.open_path(node["path"])
+
+
+    @staticmethod
+    def _reveal_in_explorer(path):
+        """在系统文件管理器里显示 path：Windows 打开所在文件夹并选中它。"""
+        path = os.path.abspath(path)
+        try:
+            if os.name == "nt":
+                subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+            else:
+                subprocess.Popen(["xdg-open", os.path.dirname(path)])
+        except Exception:                       # noqa: BLE001
+            try:
+                os.startfile(path if os.path.isdir(path)
+                             else os.path.dirname(path))
+            except Exception:                   # noqa: BLE001
+                pass
+
+
+    @staticmethod
+    def _open_in_explorer(path):
+        """在系统文件管理器里打开文件夹 path。"""
+        path = os.path.abspath(path)
+        try:
+            if os.name == "nt":
+                os.startfile(path)
+            else:
+                subprocess.Popen(["xdg-open", path])
+        except Exception:                       # noqa: BLE001
+            try:
+                subprocess.Popen(["explorer", os.path.normpath(path)])
+            except Exception:                   # noqa: BLE001
+                pass
+
+
+    def _on_dir_tree_menu(self, event):
+        """左侧目录树右键菜单：打开所在路径 / 打开文件 / 复制路径。"""
+        iid = self.dir_tree.identify_row(event.y)
+        if not iid:
+            return
+        node = self._dir_nodes.get(iid)
+        if not node or not node.get("path"):
+            return
+        path = node["path"]
+        menu = tk.Menu(self, tearoff=0)
+        if node.get("kind") == "file":
+            menu.add_command(
+                label="打开所在文件夹（选中该文件）",
+                command=lambda p=path: self._reveal_in_explorer(p))
+            d = node.get("dir") or os.path.dirname(path)
+            menu.add_command(
+                label="打开文件夹",
+                command=lambda p=d: self._open_in_explorer(p))
+            menu.add_separator()
+            menu.add_command(
+                label="打开文件",
+                command=lambda p=path: self.open_path(p))
+        else:
+            menu.add_command(
+                label="打开文件夹",
+                command=lambda p=path: self._open_in_explorer(p))
+        menu.add_separator()
+        menu.add_command(
+            label="复制路径",
+            command=lambda p=path: self._copy_to_clipboard(p))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+
+    def _copy_to_clipboard(self, text):
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(str(text))
+            self.update_idletasks()
+        except tk.TclError:
+            pass
 
 
     def _on_dir_tree_select(self, _event=None):
@@ -917,8 +992,6 @@ class ShellMixin:
                     pass
         elif cur == str(self.page_spec):
             self._ensure_spec()
-        elif cur == str(self.page_time):
-            self._ensure_time()
         elif cur == str(self.page_mesh):
             self._ensure_mesh()
             if self.mesh_panel is not None:
@@ -1042,14 +1115,6 @@ class ShellMixin:
             return
         self.spec_panel = SpectrumPanel(self.page_spec, self)
         self.spec_panel.pack(fill=tk.BOTH, expand=True)
-
-
-    def _ensure_time(self):
-        """惰性创建时间面板（时间查日志）。"""
-        if self.time_panel is not None:
-            return
-        self.time_panel = TimePanel(self.page_time, self)
-        self.time_panel.pack(fill=tk.BOTH, expand=True)
 
 
     def _ensure_mesh(self):
@@ -1224,16 +1289,13 @@ class ShellMixin:
 
         name = path.replace("\\", "/").split("/")[-1]
 
-        # 时间查日志没有波形，不进 _attach_log 那套流程，
-        # 直接交给「时间」页（其它页保持原来打开的文件不变）。
-        if getattr(log, "fmt", "") == "time":
-            self._set_file_label(name + "　（时间查）")
-            try:
-                self.nb.select(self.page_time)
-            except tk.TclError:
-                pass
-            self._ensure_time()
-            self.time_panel.load_log(log)
+        if not log.blocks and getattr(log, "fmt", "") == "time":
+            messagebox.showerror(
+                "错误",
+                "该文件是时间查日志，没有波形数据；时间页已删除。\n"
+                "请打开 probe / 网格 / 采集记录等带数据的日志。",
+                parent=self)
+            self._set_file_label("未打开文件")
             return
 
         if not log.blocks:
@@ -1256,21 +1318,9 @@ class ShellMixin:
 
     def _attach_log(self, log, name, kind):
         """把一个日志（单文件或文件夹索引）接到界面上，五个标签页共用。"""
-        # 上一次打开的是时间查日志时，页签停在「时间」上；
-        # 再打开波形日志就回到波形页，不然会看着一张空图。
-        try:
-            if str(self.nb.select()) == str(self.page_time):
-                self.nb.select(self.page_wave)
-        except tk.TclError:
-            pass
         if self.log is not None:
             self.log.close()
         self.log = log
-
-        # 时间页：probe 日志也有块级时间戳（ref_tick），顺手把时序接过去；
-        # 时间页还没建过（没点过那个标签）就等它第一次打开时自己取。
-        if self.time_panel is not None:
-            self.time_panel.load_viewer_log(log)
 
         # 网床页：打开新文件时当前就在这个页签上时不会触发 <<NotebookTabChanged>>，
         # 必须主动刷一次，否则还停在上一个文件的网床结果
@@ -1411,18 +1461,10 @@ class ShellMixin:
 
 
     def _on_point_exclude(self, excluded):
-        """测点下拉里勾掉的点：全局生效 —— 统计、时间页都不再算它们。"""
+        """测点下拉里勾掉的点：统计不再算它们。"""
         self._calc_excluded = set(excluded)
         if self._stat_rows or self._stat_busy:
             self._stat_go(force=True)
-        # V50.1：以前只有统计页跟着排除，时间页仍旧全画，两边对不上
-        tp = getattr(self, "time_panel", None)
-        if tp is not None:
-            try:
-                tp._sel = None
-                tp._reload()
-            except Exception:                  # noqa: BLE001
-                pass
 
 
     def _on_point_selected(self, _event=None):
