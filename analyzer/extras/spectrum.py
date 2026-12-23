@@ -5,6 +5,7 @@
 """
 
 import csv
+import math
 import warnings
 import numpy as np
 import tkinter as tk
@@ -51,6 +52,8 @@ class SpectrumPanel(tk.Frame):
                 ("none", "不去趋势")]
     WINDOWS = ["汉宁", "汉明", "布莱克曼", "平顶", "矩形"]
     SEGS = ["自动", "128", "256", "512", "1024", "2048", "4096"]
+    # 主峰小点配色：跟各通道曲线颜色错开，且每个峰各自一色，方便一眼对应
+    PEAK_COLORS = ["#ff8f00", "#1565c0", "#2e7d32", "#7b1fa2"]
 
     def __init__(self, master, viewer):
         super().__init__(master, background="#f5f5f5")
@@ -65,7 +68,9 @@ class SpectrumPanel(tk.Frame):
         self._fs_auto = 0.0         # 上次自动估出来的 fs（用来判断是否被手改）
         self._t_src = None          # 时间列来源：imu / strain，换了要重估 fs
         self._fs_src = None         # 上一次算 fs 用的来源
-        self._peak_marks = []       # 主峰点 [(ax, f, y, 悬停文字, 颜色)]
+        self._peak_marks = []       # 主峰点 [(ax, f, y, 悬停文字, 短标签, 颜色)]
+        self._peak_annots = []      # 已经摆好的主峰文字标注（不遮挡才画）
+        self._relayout_job = None   # 画布尺寸变化后的重排句柄
         self._hover_tip = None      # 悬停浮窗（懒创建，复用）
         self._hover_label = None
         self._hover_txt = None      # 当前浮窗正在显示的峰文字
@@ -275,6 +280,7 @@ class SpectrumPanel(tk.Frame):
         if event.width < 120 or event.height < 80:
             return
         self._adjust_layout()
+        self._schedule_peak_relayout()
         try:
             self.canvas.draw_idle()
         except Exception:   # noqa: BLE001
@@ -301,6 +307,7 @@ class SpectrumPanel(tk.Frame):
     def _sync_canvas(self):
         sync_canvas_size(self.canvas)
         self._adjust_layout()
+        self._schedule_peak_relayout(60)
 
     # ---------------- 通道勾选框 ----------------
 
@@ -495,6 +502,7 @@ class SpectrumPanel(tk.Frame):
         if not sigs:
             self._hide_hover()
             self._peak_marks = []
+            self._peak_annots = []
             self.fig.clear()
             ax = self.fig.add_subplot(111)
             ax.text(0.5, 0.5, "没有可用数据，请先在主窗口打开文件、并勾选至少一个通道",
@@ -527,6 +535,7 @@ class SpectrumPanel(tk.Frame):
         self._hide_hover()
         self._res = {}
         self._peak_marks = []
+        self._peak_annots = []
         # 上一张图是对数频率轴时，matplotlib 清理坐标轴会因为默认的 0~1
         # 范围报几条无害的 UserWarning，这里直接压掉，避免控制台刷屏
         with warnings.catch_warnings():
@@ -555,6 +564,10 @@ class SpectrumPanel(tk.Frame):
         ax.tick_params(labelsize=8)
         self._adjust_layout()
         self.canvas.draw()
+        # 排完版再摆主峰文字：只写不被曲线/其它文字遮住的，摆不下就不写
+        if self._peak_marks:
+            self._place_peak_labels()
+            self.canvas.draw_idle()
 
         df = self._res.get("_df", 0.0)
         n = self._res.get("_n", 0)
@@ -635,19 +648,21 @@ class SpectrumPanel(tk.Frame):
                   ncol=ncol, fontsize=8, framealpha=0.9,
                   borderaxespad=0.0, handlelength=1.6, columnspacing=1.2)
 
-        # ---- 主峰打点（只标「标注通道」）：图上不写数字，鼠标凑近才显示 ----
+        # ---- 主峰打点（只标「标注通道」）：彩色圆点 + 不遮挡才写频率 ----
         self._peak_marks = []
         unit = {"amp": "raw", "ampdb": "dB", "psd": "dB/Hz"}.get(method, "")
         for label, f, y, amp, color in peak_info:
             if label != mark:
                 continue
             df = self._res[label]["df"]
-            for j in _find_peaks(f, y, k=4, df=df):
-                ax.plot([f[j]], [y[j]], "o", ms=4.0, mfc=color,
-                        mec="#ffffff", mew=0.6, zorder=5)
+            for m, j in enumerate(_find_peaks(f, y, k=4, df=df)):
+                pcol = self.PEAK_COLORS[m % len(self.PEAK_COLORS)]
+                ax.plot([f[j]], [y[j]], "o", ms=7.5, mfc=pcol,
+                        mec="#ffffff", mew=1.0, zorder=6)
                 txt = f"{f[j]:.1f} Hz　{y[j]:.1f} {unit}".strip()
+                short = f"{f[j]:.1f}Hz"
                 self._peak_marks.append(
-                    (ax, float(f[j]), float(y[j]), txt, color))
+                    (ax, float(f[j]), float(y[j]), txt, short, pcol))
 
         # ---- 副图：能量累计 ----
         if ax2 is None:
@@ -671,6 +686,196 @@ class SpectrumPanel(tk.Frame):
                       fontsize=8.5, color="#555555")
         ax2.grid(True, alpha=0.3)
         ax2.tick_params(labelsize=7.5)
+
+    def _clear_peak_annots(self):
+        for t in getattr(self, "_peak_annots", None) or []:
+            try:
+                t.remove()
+            except Exception:   # noqa: BLE001
+                pass
+        self._peak_annots = []
+
+    def _schedule_peak_relayout(self, delay=120):
+        """画布尺寸变了：等布局稳定后重新摆主峰文字。"""
+        if not getattr(self, "_peak_marks", None):
+            return
+        if self._relayout_job is not None:
+            try:
+                self.after_cancel(self._relayout_job)
+            except Exception:   # noqa: BLE001
+                pass
+        self._relayout_job = self.after(delay, self._replot_peak_labels)
+
+    def _replot_peak_labels(self):
+        self._relayout_job = None
+        if not getattr(self, "_peak_marks", None):
+            return
+        try:
+            self.canvas.draw()
+            self._place_peak_labels()
+            self.canvas.draw_idle()
+        except Exception:   # noqa: BLE001
+            pass
+
+    @staticmethod
+    def _peak_label_candidates():
+        """文字候选偏移 (dx_pt, dy_pt, ha, va)：由近到远绕峰点一圈。"""
+        out = []
+        for r in (11, 15, 20, 27, 36, 48, 62, 78):
+            for ang in (90, -90, 0, 180, 45, 135, -45, -135,
+                        60, 120, -60, -120, 25, 155, -25, -155):
+                rad = math.radians(ang)
+                dx, dy = r * math.cos(rad), r * math.sin(rad)
+                ha = "left" if dx > 0.5 else ("right" if dx < -0.5 else "center")
+                va = "bottom" if dy > 0.5 else ("top" if dy < -0.5 else "center")
+                out.append((dx, dy, ha, va))
+        return out
+
+    @staticmethod
+    def _segments_hit_rect(pts, x0, y0, x1, y1):
+        """折线段是否穿过矩形（Liang-Barsky，向量化）。"""
+        if pts is None or len(pts) < 2:
+            return False
+        p0, p1 = pts[:-1], pts[1:]
+        dx = p1[:, 0] - p0[:, 0]
+        dy = p1[:, 1] - p0[:, 1]
+        t0 = np.zeros(len(dx))
+        t1 = np.ones(len(dx))
+        ok = np.ones(len(dx), dtype=bool)
+        for pp, qq in ((-dx, p0[:, 0] - x0), (dx, x1 - p0[:, 0]),
+                       (-dy, p0[:, 1] - y0), (dy, y1 - p0[:, 1])):
+            zero = pp == 0
+            ok &= np.where(zero, qq >= 0, True)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                r = np.where(zero, 0.0, qq / np.where(zero, 1.0, pp))
+            neg = (~zero) & (pp < 0)
+            pos = (~zero) & (pp > 0)
+            t0 = np.where(neg, np.maximum(t0, r), t0)
+            t1 = np.where(pos, np.minimum(t1, r), t1)
+        return bool(np.any(ok & (t0 <= t1)))
+
+    def _place_peak_labels(self):
+        """主峰频率文字：只写「完全没被曲线/其它文字/圆点遮挡」的位置。
+
+        每个峰从近到远试一圈候选位置，文字框碰到坐标轴边界、图例、已写
+        的文字、任意通道曲线（含线段穿过）或峰点圆点就直接跳过；一圈都
+        放不下就不写这个峰，鼠标凑近仍会弹浮窗看数值。
+        """
+        self._clear_peak_annots()
+        marks = getattr(self, "_peak_marks", None) or []
+        if not marks:
+            return
+        try:
+            renderer = self.canvas.get_renderer()
+        except Exception:   # noqa: BLE001
+            return
+
+        def overlap(a, b, pad=0.0):
+            return not (a.x1 + pad < b.x0 or a.x0 - pad > b.x1
+                        or a.y1 + pad < b.y0 or a.y0 - pad > b.y1)
+
+        curve_cache = {}
+
+        def curves_of(ax):
+            key = id(ax)
+            if key in curve_cache:
+                return curve_cache[key]
+            out = []
+            for ln in ax.get_lines():
+                ls = ln.get_linestyle()
+                if ls is None or str(ls).lower() in ("none", ""):
+                    continue
+                if float(ln.get_linewidth() or 0) <= 0:
+                    continue
+                xd = np.asarray(ln.get_xdata(), dtype=float)
+                yd = np.asarray(ln.get_ydata(), dtype=float)
+                if xd.size < 2 or yd.size != xd.size:
+                    continue
+                m = np.isfinite(xd) & np.isfinite(yd)
+                if not m.any():
+                    continue
+                try:
+                    out.append(ax.transData.transform(
+                        np.column_stack([xd[m], yd[m]])))
+                except Exception:   # noqa: BLE001
+                    continue
+            curve_cache[key] = out
+            return out
+
+        # 峰点圆点（ms=7.5 pt，dpi≈100 时半径约 5.2 px）也当障碍，别贴上去
+        dot_boxes = []
+        for ax, xv, yv, _txt, _short, _color in marks:
+            try:
+                px, py = ax.transData.transform((xv, yv))
+                dot_boxes.append((px - 6.5, py - 6.5, px + 6.5, py + 6.5))
+            except Exception:   # noqa: BLE001
+                dot_boxes.append(None)
+
+        placed = []
+        cands = self._peak_label_candidates()
+        for k, (ax, xv, yv, _hover, short, color) in enumerate(marks):
+            try:
+                ax_bb = ax.get_window_extent(renderer)
+            except Exception:   # noqa: BLE001
+                continue
+            leg = ax.get_legend()
+            try:
+                leg_bb = (leg.get_window_extent(renderer)
+                          if leg is not None else None)
+            except Exception:   # noqa: BLE001
+                leg_bb = None
+            curves = curves_of(ax)
+            try:
+                ann = ax.annotate(short, (xv, yv), textcoords="offset points",
+                                  xytext=(0, 11), ha="center", va="bottom",
+                                  fontsize=7.5, color=color, zorder=7)
+            except Exception:   # noqa: BLE001
+                continue
+            fitted = False
+            for dx, dy, ha, va in cands:
+                try:
+                    ann.set_position((dx, dy))
+                    ann.set_ha(ha)
+                    ann.set_va(va)
+                    bb = ann.get_window_extent(renderer)
+                except Exception:   # noqa: BLE001
+                    continue
+                # 1) 必须完整落在主图坐标轴内（不压轴边/刻度）
+                if (bb.x0 < ax_bb.x0 + 1 or bb.x1 > ax_bb.x1 - 1
+                        or bb.y0 < ax_bb.y0 + 1 or bb.y1 > ax_bb.y1 - 1):
+                    continue
+                # 2) 不压已写文字、图例、任意峰点小圆点
+                if any(overlap(bb, pb, 2.0) for pb in placed):
+                    continue
+                if leg_bb is not None and overlap(bb, leg_bb, 2.0):
+                    continue
+                if any(db is not None
+                       and not (bb.x1 + 1 < db[0] or bb.x0 - 1 > db[2]
+                                or bb.y1 + 1 < db[1] or bb.y0 - 1 > db[3])
+                       for db in dot_boxes):
+                    continue
+                # 3) 不压任意通道曲线（线宽 1.1 + 抗锯齿，向外扩 1.5 px）
+                x0, y0 = bb.x0 - 1.5, bb.y0 - 1.5
+                x1, y1 = bb.x1 + 1.5, bb.y1 + 1.5
+                hit = False
+                for pts in curves:
+                    if (np.any((pts[:, 0] >= x0) & (pts[:, 0] <= x1)
+                               & (pts[:, 1] >= y0) & (pts[:, 1] <= y1))
+                            or self._segments_hit_rect(pts, x0, y0, x1, y1)):
+                        hit = True
+                        break
+                if hit:
+                    continue
+                fitted = True
+                break
+            if not fitted:
+                try:
+                    ann.remove()
+                except Exception:   # noqa: BLE001
+                    pass
+                continue
+            self._peak_annots.append(ann)
+            placed.append(bb)
 
     def _ensure_hover_tip(self):
         """鼠标悬停浮窗（懒创建，复用同一个 Toplevel）。"""
@@ -718,21 +923,21 @@ class SpectrumPanel(tk.Frame):
         # matplotlib 显示坐标原点在左下，Tk 事件坐标原点在左上
         ex = float(event.x)
         ey = float(cv.winfo_height() - event.y)
-        best, best_d2 = None, 12.0 * 12.0
-        for ax, xv, yv, txt, _color in marks:
+        best, best_d2, best_col = None, 12.0 * 12.0, "#222222"
+        for ax, xv, yv, txt, _short, color in marks:
             try:
                 px, py = ax.transData.transform((xv, yv))
             except Exception:   # noqa: BLE001
                 continue
             d2 = (px - ex) ** 2 + (py - ey) ** 2
             if d2 <= best_d2:
-                best, best_d2 = txt, d2
+                best, best_d2, best_col = txt, d2, color
         if best is None:
             self._hide_hover()
             return
         self._ensure_hover_tip()
         if best != self._hover_txt:
-            self._hover_label.configure(text=best)
+            self._hover_label.configure(text=best, fg=best_col)
             self._hover_txt = best
         # 浮窗跟着鼠标走；贴到屏幕右边/下边时往左/往上翻，别跑出屏幕
         x = event.x_root + 14
